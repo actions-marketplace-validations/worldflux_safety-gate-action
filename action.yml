@@ -1,0 +1,145 @@
+name: 'WorldFlux Safety Gate'
+description: 'Offline ROS 2 .mcap, LeRobot .jsonl, and EU 2023/1230 safety regression gate wrapping worldflux-cli.'
+author: 'WorldFlux'
+branding:
+  icon: 'shield'
+  color: 'green'
+
+inputs:
+  mode:
+    description: 'Gate mode: diff, mod-gate, or batch.'
+    required: false
+    default: 'diff'
+  baseline:
+    description: 'Baseline rollout path (.mcap, .jsonl, or .json) for diff or mod-gate.'
+    required: false
+    default: ''
+  candidate:
+    description: 'Candidate PR rollout path (.mcap, .jsonl, or .json) for diff or mod-gate.'
+    required: false
+    default: ''
+  inputs-path:
+    description: 'Directory or space-separated rollout paths for batch mode.'
+    required: false
+    default: './rollouts'
+  profile:
+    description: 'Safety profile: iso15066, warehouse-amr, or hospital-sidewalk.'
+    required: false
+    default: 'iso15066'
+  policy:
+    description: 'Optional path to a custom policy .toml file.'
+    required: false
+    default: ''
+  mass-kg:
+    description: 'Robot mass in kg for kinetic energy delta checks in mod-gate mode.'
+    required: false
+    default: '85'
+  fail-on:
+    description: 'Failure mode for diff (regression or none).'
+    required: false
+    default: 'regression'
+  report-path:
+    description: 'Output path for HTML report or dossier.'
+    required: false
+    default: 'worldflux_report.html'
+  json-path:
+    description: 'Output path for JSON receipt or diff output.'
+    required: false
+    default: 'worldflux_receipt.json'
+  sarif-path:
+    description: 'Output path for SARIF 2.1.0 report in batch mode.'
+    required: false
+    default: 'worldflux.sarif'
+  github-summary:
+    description: 'Append Markdown diff summary to GITHUB_STEP_SUMMARY in diff mode (true/false).'
+    required: false
+    default: 'true'
+  cli-version:
+    description: 'worldflux-cli PyPI version to install (or "latest").'
+    required: false
+    default: '2.4.0'
+
+outputs:
+  report-path:
+    description: 'Path to the generated HTML report or dossier.'
+    value: ${{ inputs.report-path }}
+  json-path:
+    description: 'Path to the generated JSON receipt.'
+    value: ${{ inputs.json-path }}
+  sarif-path:
+    description: 'Path to the generated SARIF 2.1.0 file.'
+    value: ${{ inputs.sarif-path }}
+
+runs:
+  using: 'composite'
+  steps:
+    - name: Set up Python
+      uses: actions/setup-python@v5
+      with:
+        python-version: '3.12'
+
+    - name: Install worldflux-cli from PyPI
+      shell: bash
+      env:
+        CLI_VERSION: ${{ inputs.cli-version }}
+      run: |
+        if [ "$CLI_VERSION" = "latest" ] || [ -z "$CLI_VERSION" ]; then
+          python -m pip install --no-cache-dir worldflux-cli
+        else
+          python -m pip install --no-cache-dir "worldflux-cli==${CLI_VERSION}"
+        fi
+
+    - name: Run WorldFlux safety gate
+      shell: bash
+      env:
+        WF_MODE: ${{ inputs.mode }}
+        WF_BASELINE: ${{ inputs.baseline }}
+        WF_CANDIDATE: ${{ inputs.candidate }}
+        WF_INPUTS_PATH: ${{ inputs.inputs-path }}
+        WF_PROFILE: ${{ inputs.profile }}
+        WF_POLICY: ${{ inputs.policy }}
+        WF_MASS_KG: ${{ inputs.mass-kg }}
+        WF_FAIL_ON: ${{ inputs.fail-on }}
+        WF_REPORT_PATH: ${{ inputs.report-path }}
+        WF_JSON_PATH: ${{ inputs.json-path }}
+        WF_SARIF_PATH: ${{ inputs.sarif-path }}
+        WF_GH_SUMMARY: ${{ inputs.github-summary }}
+      run: |
+        set -euo pipefail
+        case "$WF_MODE" in
+          diff)
+            if [ -z "$WF_BASELINE" ] || [ -z "$WF_CANDIDATE" ]; then
+              echo "baseline and candidate inputs are required for mode=diff" >&2
+              exit 1
+            fi
+            CMD=(wflux diff "$WF_BASELINE" "$WF_CANDIDATE" --fail-on "$WF_FAIL_ON" --report "$WF_REPORT_PATH" --json "$WF_JSON_PATH")
+            if [ "$WF_GH_SUMMARY" = "true" ]; then
+              CMD+=(--github-summary)
+            fi
+            "${CMD[@]}"
+            ;;
+          mod-gate)
+            if [ -z "$WF_BASELINE" ] || [ -z "$WF_CANDIDATE" ]; then
+              echo "baseline and candidate inputs are required for mode=mod-gate" >&2
+              exit 1
+            fi
+            CMD=(wflux mod-gate "$WF_BASELINE" "$WF_CANDIDATE" --profile "$WF_PROFILE" --mass-kg "$WF_MASS_KG" --format json --out "$WF_JSON_PATH" --html "$WF_REPORT_PATH")
+            if [ -n "$WF_POLICY" ]; then
+              CMD+=(--policy "$WF_POLICY")
+            fi
+            "${CMD[@]}"
+            wflux verify-mod-gate "$WF_JSON_PATH" --format text
+            ;;
+          batch)
+            read -r -a BATCH_INPUTS <<< "$WF_INPUTS_PATH"
+            CMD=(wflux batch "${BATCH_INPUTS[@]}" --profile "$WF_PROFILE" --sarif "$WF_SARIF_PATH" --report "$WF_REPORT_PATH")
+            if [ -n "$WF_POLICY" ]; then
+              CMD+=(--policy "$WF_POLICY")
+            fi
+            "${CMD[@]}"
+            ;;
+          *)
+            echo "Unsupported mode: $WF_MODE (expected diff, mod-gate, or batch)" >&2
+            exit 1
+            ;;
+        esac

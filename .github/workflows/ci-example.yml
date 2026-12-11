@@ -1,0 +1,53 @@
+name: Safety Gate CI Example & Self-Test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  verify-cli-wrapper:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install worldflux-cli 2.4.0 and verify entrypoints
+        run: |
+          python -m pip install --no-cache-dir worldflux-cli==2.4.0
+          wflux --help > /dev/null
+          wflux diff --help > /dev/null
+          wflux mod-gate --help > /dev/null
+          wflux batch --help > /dev/null
+          wflux verify-mod-gate --help > /dev/null
+
+# Example pull-request workflow for robotics repositories:
+#
+# jobs:
+#   safety-gate:
+#     runs-on: ubuntu-latest
+#     permissions:
+#       security-events: write
+#     steps:
+#       - uses: actions/checkout@v4
+#       - name: Run baseline vs PR rollout regression diff
+#         uses: worldflux/safety-gate-action@v1
+#         with:
+#           mode: diff
+#           baseline: ./rollouts/main_baseline.mcap
+#           candidate: ./rollouts/pr_candidate.mcap
+#           fail-on: regression
+#           report-path: ./pr_diff.html
+#           json-path: ./pr_diff.json
+#       - name: Run fleet batch check and export SARIF
+#         uses: worldflux/safety-gate-action@v1
+#         with:
+#           mode: batch
+#           inputs-path: ./rollouts
+#           profile: iso15066
+#           sarif-path: ./worldflux.sarif
+#       - uses: github/codeql-action/upload-sarif@v3
+#         if: always()
+#         with:
+#           sarif_file: ./worldflux.sarif
