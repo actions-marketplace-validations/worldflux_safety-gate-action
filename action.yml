@@ -1,74 +1,187 @@
 name: 'WorldFlux Safety Gate'
-description: 'Offline ROS 2 .mcap, LeRobot .jsonl, and EU 2023/1230 safety regression gate wrapping worldflux-cli.'
+description: 'Zero-upload WF-12 (P01-P12), LeRobot curation, action-chunk, sim-to-real & EU 2023/1230 safety gate powered by worldflux-cli (wflux).'
 author: 'WorldFlux'
 branding:
   icon: 'shield'
-  color: 'green'
-
+  color: 'gray-dark'
 inputs:
   mode:
-    description: 'Gate mode: diff, mod-gate, or batch.'
+    description: 'Gate mode (`audit`, `diff`, `batch`, `gate`, `mod-gate`, `onnx-budget`, `curate`, `chunk-audit`, or `sim-check`)'
     required: false
-    default: 'diff'
+    default: 'audit'
   baseline:
-    description: 'Baseline rollout path (.mcap, .jsonl, or .json) for diff or mod-gate.'
+    description: 'Baseline rollout file (.mcap/.jsonl/.json) for `diff`, `mod-gate`, or optional `gate`'
     required: false
     default: ''
   candidate:
-    description: 'Candidate PR rollout path (.mcap, .jsonl, or .json) for diff or mod-gate.'
+    description: 'Candidate rollout (.mcap/.parquet/.jsonl/.json) or .onnx checkpoint'
     required: false
     default: ''
   inputs-path:
-    description: 'Directory or space-separated rollout paths for batch mode.'
+    description: 'Directory or path for `batch` fleet sweep mode'
     required: false
-    default: './rollouts'
+    default: ''
+  policy:
+    description: 'Legacy alias: rollout/.onnx path (or .toml policy file if ending in .toml)'
+    required: false
+    default: ''
   profile:
-    description: 'Safety profile: iso15066, warehouse-amr, or hospital-sidewalk.'
+    description: 'Safety threshold profile (`iso15066`, `warehouse-amr`, or `hospital-sidewalk`)'
     required: false
     default: 'iso15066'
-  policy:
-    description: 'Optional path to a custom policy .toml file.'
+  policy-file:
+    description: 'Optional custom worldflux.toml safety threshold file'
+    required: false
+    default: ''
+  policy-base:
+    description: 'Baseline worldflux.toml for policy relaxation guard in `gate` mode'
+    required: false
+    default: ''
+  policy-cand:
+    description: 'Candidate worldflux.toml for policy relaxation guard in `gate` mode'
+    required: false
+    default: ''
+  min-evaluated:
+    description: 'Minimum evaluated P01-P12 gates required in `gate` mode (default 12)'
+    required: false
+    default: ''
+  perturb:
+    description: 'Optional comma-separated counterfactual hazards (blind-corner,wet-floor,sun-glare,stale-lag)'
+    required: false
+    default: ''
+  scenarios:
+    description: 'Deprecated alias for `perturb`'
+    required: false
+    default: ''
+  ignore-non-kinematic:
+    description: 'Set to `true` to pass `--ignore-non-kinematic` for ROS 2 auxiliary topics (/tf, /rosout, /clock, /diagnostics)'
+    required: false
+    default: 'false'
+  fail-on:
+    description: 'Failure gate condition (defaults per mode: unsafe-collision / regression / any-failure / over-budget; `none` never fails)'
     required: false
     default: ''
   mass-kg:
-    description: 'Robot mass in kg for kinetic energy delta checks in mod-gate mode.'
+    description: 'Baseline robot mass in kg for `mod-gate` ISO/TS 15066 kinetic energy checks'
     required: false
     default: '85'
-  fail-on:
-    description: 'Failure mode for diff (regression or none).'
+  candidate-mass-kg:
+    description: 'Optional candidate robot mass in kg for `mod-gate` if payload/chassis mass changed'
     required: false
-    default: 'regression'
+    default: ''
+  body-region:
+    description: 'ISO/TS 15066 Annex A body region for `mod-gate` SSM/Fmax biomechanics (thigh_lower_leg_proxy, chest_trunk, skull_forehead, hand_finger, forearm, abdomen_pelvis)'
+    required: false
+    default: 'thigh_lower_leg_proxy'
+  self-evolving-ml:
+    description: 'Set to `true` to flag self-evolving ML safety component under EU 2023/1230 Annex I in `mod-gate`'
+    required: false
+    default: 'false'
+  unforeseen:
+    description: 'Set to `true` to mark modification as unforeseen in original risk assessment in `mod-gate`'
+    required: false
+    default: 'false'
+  baseline-onnx:
+    description: 'Optional baseline .onnx checkpoint for weight/I/O drift detection in `mod-gate`'
+    required: false
+    default: ''
+  candidate-onnx:
+    description: 'Optional candidate .onnx checkpoint for weight/I/O drift detection in `mod-gate`'
+    required: false
+    default: ''
+  hardware:
+    description: 'Edge hardware target for `onnx-budget` (thor-humanoid, l4-cloud, orin-agx, orin-nano, x86-cpu)'
+    required: false
+    default: 'thor-humanoid'
+  hz:
+    description: 'Control loop rate in Hz for `onnx-budget` or `chunk-audit` (200, 100, 50, 30, or 20)'
+    required: false
+    default: '200'
+  chunk-size:
+    description: 'Action chunk horizon in steps for `curate` and `chunk-audit` (default 16)'
+    required: false
+    default: '16'
+  k-iqr:
+    description: 'IQR outlier multiplier for `curate` (default 1.5)'
+    required: false
+    default: '1.5'
+  sim-target:
+    description: 'Target URDF/MJCF/deploy config path for `sim-check`'
+    required: false
+    default: ''
+  sim-onnx:
+    description: 'Optional ONNX checkpoint path for `sim-check`'
+    required: false
+    default: ''
   report-path:
-    description: 'Output path for HTML report or dossier.'
+    description: 'Optional output path for standalone CSP-safe HTML report / dossier'
     required: false
-    default: 'worldflux_report.html'
+    default: ''
   json-path:
-    description: 'Output path for JSON receipt or diff output.'
+    description: 'Optional output path for machine-readable JSON receipt'
     required: false
-    default: 'worldflux_receipt.json'
+    default: ''
   sarif-path:
-    description: 'Output path for SARIF 2.1.0 report in batch mode.'
+    description: 'Optional output path for SARIF 2.1.0 security scan JSON'
     required: false
-    default: 'worldflux.sarif'
+    default: ''
+  junit-path:
+    description: 'Optional output path for JUnit XML test report'
+    required: false
+    default: ''
+  csv-path:
+    description: 'Optional output path for Fleet CSV matrix (`batch` mode)'
+    required: false
+    default: ''
+  export-fixes:
+    description: 'Optional output path for failing boundary hard negatives (.jsonl)'
+    required: false
+    default: ''
   github-summary:
-    description: 'Append Markdown diff summary to GITHUB_STEP_SUMMARY in diff mode (true/false).'
+    description: 'Write Markdown summary to $GITHUB_STEP_SUMMARY (structured $GITHUB_OUTPUT values are always written)'
     required: false
     default: 'true'
-  cli-version:
-    description: 'worldflux-cli PyPI version to install (or "latest").'
+  install-zstd:
+    description: 'Install `zstandard` automatically on Python <3.14 for ROS 2 Zstd .mcap decompression'
     required: false
-    default: '2.4.0'
-
+    default: 'true'
+  install-lz4:
+    description: 'Install `lz4` automatically for ROS 2 LZ4 .mcap chunk decompression'
+    required: false
+    default: 'false'
+  install-parquet:
+    description: 'Install `pyarrow` automatically for LeRobot .parquet dataset inspection'
+    required: false
+    default: 'false'
+  python-version:
+    description: 'Python version to set up when installing worldflux-cli'
+    required: false
+    default: '3.12'
 outputs:
-  report-path:
-    description: 'Path to the generated HTML report or dossier.'
-    value: ${{ inputs.report-path }}
-  json-path:
-    description: 'Path to the generated JSON receipt.'
-    value: ${{ inputs.json-path }}
-  sarif-path:
-    description: 'Path to the generated SARIF 2.1.0 file.'
-    value: ${{ inputs.sarif-path }}
+  passed:
+    description: 'Boolean string (`true` or `false`) indicating whether the safety gate passed'
+    value: ${{ steps.run-gate.outputs.passed }}
+  failure_count:
+    description: 'Number of failing checks or files reported by the gate'
+    value: ${{ steps.run-gate.outputs.failure_count }}
+  verdict:
+    description: 'Deterministic verdict string emitted by wflux'
+    value: ${{ steps.run-gate.outputs.verdict }}
+  report_path:
+    description: 'Path to generated HTML safety report or dossier (if configured)'
+    value: ${{ steps.run-gate.outputs.report_path }}
+  json_path:
+    description: 'Path to generated JSON receipt (if configured)'
+    value: ${{ steps.run-gate.outputs.json_path }}
+  sarif_path:
+    description: 'Path to generated SARIF 2.1.0 report (if configured)'
+    value: ${{ steps.run-gate.outputs.sarif_path }}
+  junit_path:
+    description: 'Path to generated JUnit XML report (if configured)'
+    value: ${{ steps.run-gate.outputs.junit_path }}
+  report_sha256:
+    description: 'Deterministic SHA-256 digest of the safety evaluation verdict'
+    value: ${{ steps.run-gate.outputs.report_sha256 }}
 
 runs:
   using: 'composite'
@@ -76,70 +189,383 @@ runs:
     - name: Set up Python
       uses: actions/setup-python@v5
       with:
-        python-version: '3.12'
+        python-version: ${{ inputs.python-version }}
 
-    - name: Install worldflux-cli from PyPI
+    - name: Install worldflux-cli (wflux)
       shell: bash
       env:
-        CLI_VERSION: ${{ inputs.cli-version }}
+        WF_ACTION_PATH: ${{ github.action_path }}
+        WF_INSTALL_ZSTD: ${{ inputs.install-zstd }}
+        WF_INSTALL_LZ4: ${{ inputs.install-lz4 }}
+        WF_INSTALL_PARQUET: ${{ inputs.install-parquet }}
       run: |
-        if [ "$CLI_VERSION" = "latest" ] || [ -z "$CLI_VERSION" ]; then
-          python -m pip install --no-cache-dir worldflux-cli
+        set -euo pipefail
+        if [ -f "$WF_ACTION_PATH/../../packages/worldflux-cli/pyproject.toml" ]; then
+          python -m pip install --no-deps "$WF_ACTION_PATH/../../packages/worldflux-cli"
         else
-          python -m pip install --no-cache-dir "worldflux-cli==${CLI_VERSION}"
+          python -m pip install 'worldflux-cli>=2.5.0'
+        fi
+        if [ "$WF_INSTALL_ZSTD" = "true" ]; then
+          if ! python -c "import sys; raise SystemExit(0 if sys.version_info >= (3, 14) else 1)"; then
+            python -m pip install zstandard
+          fi
+        fi
+        if [ "$WF_INSTALL_LZ4" = "true" ]; then
+          python -m pip install lz4
+        fi
+        if [ "$WF_INSTALL_PARQUET" = "true" ]; then
+          python -m pip install pyarrow
         fi
 
-    - name: Run WorldFlux safety gate
+    - name: Run WorldFlux Safety Gate
+      id: run-gate
       shell: bash
       env:
         WF_MODE: ${{ inputs.mode }}
         WF_BASELINE: ${{ inputs.baseline }}
         WF_CANDIDATE: ${{ inputs.candidate }}
         WF_INPUTS_PATH: ${{ inputs.inputs-path }}
+        WF_LEGACY_POLICY: ${{ inputs.policy }}
         WF_PROFILE: ${{ inputs.profile }}
-        WF_POLICY: ${{ inputs.policy }}
-        WF_MASS_KG: ${{ inputs.mass-kg }}
+        WF_POLICY_FILE: ${{ inputs.policy-file }}
+        WF_POLICY_BASE: ${{ inputs.policy-base }}
+        WF_POLICY_CAND: ${{ inputs.policy-cand }}
+        WF_MIN_EVALUATED: ${{ inputs.min-evaluated }}
+        WF_PERTURB: ${{ inputs.perturb }}
+        WF_SCENARIOS: ${{ inputs.scenarios }}
+        WF_IGNORE_NK: ${{ inputs.ignore-non-kinematic }}
         WF_FAIL_ON: ${{ inputs.fail-on }}
-        WF_REPORT_PATH: ${{ inputs.report-path }}
-        WF_JSON_PATH: ${{ inputs.json-path }}
-        WF_SARIF_PATH: ${{ inputs.sarif-path }}
+        WF_MASS_KG: ${{ inputs.mass-kg }}
+        WF_CAND_MASS_KG: ${{ inputs.candidate-mass-kg }}
+        WF_BODY_REGION: ${{ inputs.body-region }}
+        WF_SELF_EVOLVING: ${{ inputs.self-evolving-ml }}
+        WF_UNFORESEEN: ${{ inputs.unforeseen }}
+        WF_BASELINE_ONNX: ${{ inputs.baseline-onnx }}
+        WF_CANDIDATE_ONNX: ${{ inputs.candidate-onnx }}
+        WF_HARDWARE: ${{ inputs.hardware }}
+        WF_HZ: ${{ inputs.hz }}
+        WF_CHUNK_SIZE: ${{ inputs.chunk-size }}
+        WF_K_IQR: ${{ inputs.k-iqr }}
+        WF_SIM_TARGET: ${{ inputs.sim-target }}
+        WF_SIM_ONNX: ${{ inputs.sim-onnx }}
+        WF_REPORT: ${{ inputs.report-path }}
+        WF_JSON: ${{ inputs.json-path }}
+        WF_SARIF: ${{ inputs.sarif-path }}
+        WF_JUNIT: ${{ inputs.junit-path }}
+        WF_CSV: ${{ inputs.csv-path }}
+        WF_FIXES: ${{ inputs.export-fixes }}
         WF_GH_SUMMARY: ${{ inputs.github-summary }}
       run: |
         set -euo pipefail
+
+        cand="$WF_CANDIDATE"
+        policy_file="$WF_POLICY_FILE"
+        if [ -n "$WF_LEGACY_POLICY" ]; then
+          legacy_lower="$(printf '%s' "$WF_LEGACY_POLICY" | tr '[:upper:]' '[:lower:]')"
+          if [[ "$legacy_lower" == *.toml ]] && [ -z "$policy_file" ]; then
+            policy_file="$WF_LEGACY_POLICY"
+          elif [ -z "$cand" ]; then
+            cand="$WF_LEGACY_POLICY"
+          fi
+        fi
+        cand_lower="$(printf '%s' "$cand" | tr '[:upper:]' '[:lower:]')"
+        if [[ "$cand" == -* ]]; then cand="./$cand"; fi
+        baseline_arg="$WF_BASELINE"
+        if [[ "$baseline_arg" == -* ]]; then baseline_arg="./$baseline_arg"; fi
+        perturb="${WF_PERTURB:-$WF_SCENARIOS}"
+
+        for out_file in "$WF_REPORT" "$WF_JSON" "$WF_SARIF" "$WF_JUNIT" "$WF_CSV" "$WF_FIXES"; do
+          if [ -n "$out_file" ]; then
+            mkdir -p "$(dirname "$out_file")"
+          fi
+        done
+
+        add_common_policy_flags() {
+          if [ -n "$WF_PROFILE" ]; then
+            args+=(--profile "$WF_PROFILE")
+          fi
+          if [ -n "$policy_file" ]; then
+            args+=(--policy "$policy_file")
+          fi
+          if [ "$WF_IGNORE_NK" = "true" ]; then
+            args+=(--ignore-non-kinematic)
+          fi
+        }
+
+        add_gh_summary_flag() {
+          if [ "$WF_GH_SUMMARY" = "true" ]; then
+            args+=(--github-summary)
+          fi
+        }
+
+        ensure_gh_output_on_error() {
+          local exit_rc="$1"
+          if [ "$exit_rc" -ne 0 ] && [ -n "${GITHUB_OUTPUT:-}" ]; then
+            if ! grep -q '^verdict=' "$GITHUB_OUTPUT" 2>/dev/null; then
+              local rpt_s json_s sarif_s junit_s
+              rpt_s="$(printf '%s' "$WF_REPORT" | tr -d '\r\n')"
+              json_s="$(printf '%s' "$WF_JSON" | tr -d '\r\n')"
+              sarif_s="$(printf '%s' "$WF_SARIF" | tr -d '\r\n')"
+              junit_s="$(printf '%s' "$WF_JUNIT" | tr -d '\r\n')"
+              {
+                echo "passed=false"
+                echo "failure_count=1"
+                echo "verdict=FAIL_CLI_ERROR"
+                echo "report_path=$rpt_s"
+                echo "json_path=$json_s"
+                echo "sarif_path=$sarif_s"
+                echo "junit_path=$junit_s"
+                echo "report_sha256="
+              } >> "$GITHUB_OUTPUT"
+            fi
+          fi
+        }
+
         case "$WF_MODE" in
+          audit)
+            if [ -z "$cand" ]; then
+              echo "::error::inputs.candidate (or inputs.policy) is required for mode=audit"
+              exit 2
+            fi
+            if [[ "$cand_lower" == *.onnx ]]; then
+              if [ -n "$perturb" ] || [ -n "$WF_MIN_EVALUATED" ] || [ -n "$WF_FIXES" ] || [ -n "$WF_REPORT" ]; then
+                echo "::warning::Static .onnx inspection ignores rollout-only inputs (perturb, min-evaluated, export-fixes, report-path)."
+              fi
+              args=("$cand" --format json)
+              if [ -n "$WF_JSON" ]; then
+                args+=(--json "$WF_JSON")
+              fi
+              onnx_cmd_rc=0
+              out_json="$(wflux inspect-onnx "${args[@]}")" || onnx_cmd_rc=$?
+              printf '%s\n' "$out_json"
+              if [ "$onnx_cmd_rc" -ne 0 ]; then
+                ensure_gh_output_on_error "$onnx_cmd_rc"
+                exit "$onnx_cmd_rc"
+              fi
+              sha="$(printf '%s' "$out_json" | python -c "import json,sys; sys.stdout.write(str(json.load(sys.stdin).get('file_sha256','')))" | tr -d '\r\n')"
+              nan_inf="$(printf '%s' "$out_json" | python -c "import json,sys; sys.stdout.write(str(int(json.load(sys.stdin).get('nan_inf_weight_count',0))))" | tr -d '\r\n')"
+              ext_missing="$(printf '%s' "$out_json" | python -c "import json,sys; d=json.load(sys.stdin); sys.stdout.write('1' if d.get('external_data_missing') or (d.get('has_external_data') and d.get('external_data_verified') is not True) else '0')" | tr -d '\r\n')"
+              fail_on="${WF_FAIL_ON:-unsafe-collision}"
+              onnx_passed="true"
+              onnx_verdict="INSPECTED"
+              onnx_rc=0
+              if [ "$nan_inf" -gt 0 ] && [ "$fail_on" != "none" ]; then
+                onnx_passed="false"
+                onnx_verdict="FAIL_NAN_WEIGHTS"
+                onnx_rc=2
+              elif [ "$ext_missing" = "1" ] && [ "$fail_on" != "none" ]; then
+                onnx_passed="false"
+                onnx_verdict="FAIL_EXTERNAL_DATA"
+                onnx_rc=2
+              fi
+              if [ "$WF_GH_SUMMARY" = "true" ] && [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+                cand_safe="$(printf '%s' "$cand" | tr -d '`<>\r\n')"
+                printf '## WorldFlux ONNX Checkpoint Inspection\n\n- File: `%s`\n- Verdict: `%s` (NaN/Inf weights: `%s`, External data issue: `%s`)\n- SHA-256: `%s`\n\n' "$cand_safe" "$onnx_verdict" "$nan_inf" "$ext_missing" "$sha" >> "$GITHUB_STEP_SUMMARY"
+              fi
+              if [ -n "${GITHUB_OUTPUT:-}" ]; then
+                wf_json_safe="$(printf '%s' "$WF_JSON" | tr -d '\r\n')"
+                {
+                  echo "passed=$onnx_passed"
+                  echo "failure_count=$((nan_inf + ext_missing))"
+                  echo "verdict=$onnx_verdict"
+                  echo "report_path="
+                  echo "json_path=$wf_json_safe"
+                  echo "sarif_path="
+                  echo "junit_path="
+                  echo "report_sha256=$sha"
+                } >> "$GITHUB_OUTPUT"
+              fi
+              exit "$onnx_rc"
+            fi
+            fail_on="${WF_FAIL_ON:-unsafe-collision}"
+            args=("$cand" --fail-on "$fail_on")
+            add_common_policy_flags
+            if [ -n "$perturb" ]; then args+=(--perturb "$perturb"); fi
+            if [ -n "$WF_REPORT" ]; then args+=(--report "$WF_REPORT"); fi
+            if [ -n "$WF_JSON" ]; then args+=(--json "$WF_JSON"); fi
+            if [ -n "$WF_SARIF" ]; then args+=(--sarif "$WF_SARIF"); fi
+            if [ -n "$WF_JUNIT" ]; then args+=(--junit "$WF_JUNIT"); fi
+            if [ -n "$WF_FIXES" ]; then args+=(--export-fixes "$WF_FIXES"); fi
+            add_gh_summary_flag
+            rc=0
+            wflux audit "${args[@]}" || rc=$?
+            ensure_gh_output_on_error "$rc"
+            if [ "$WF_FAIL_ON" = "none" ] && [ "$rc" -eq 2 ] && { [ -z "$WF_JSON" ] || [ -s "$WF_JSON" ]; }; then exit 0; fi
+            exit "$rc"
+            ;;
+
           diff)
-            if [ -z "$WF_BASELINE" ] || [ -z "$WF_CANDIDATE" ]; then
-              echo "baseline and candidate inputs are required for mode=diff" >&2
-              exit 1
+            if [ -z "$WF_BASELINE" ] || [ -z "$cand" ]; then
+              echo "::error::inputs.baseline and inputs.candidate are required for mode=diff"
+              exit 2
             fi
-            CMD=(wflux diff "$WF_BASELINE" "$WF_CANDIDATE" --fail-on "$WF_FAIL_ON" --report "$WF_REPORT_PATH" --json "$WF_JSON_PATH")
-            if [ "$WF_GH_SUMMARY" = "true" ]; then
-              CMD+=(--github-summary)
-            fi
-            "${CMD[@]}"
+            fail_on="${WF_FAIL_ON:-regression}"
+            args=("$baseline_arg" "$cand" --fail-on "$fail_on")
+            add_common_policy_flags
+            if [ -n "$perturb" ]; then args+=(--perturb "$perturb"); fi
+            if [ -n "$WF_REPORT" ]; then args+=(--report "$WF_REPORT"); fi
+            if [ -n "$WF_JSON" ]; then args+=(--json "$WF_JSON"); fi
+            if [ -n "$WF_SARIF" ]; then args+=(--sarif "$WF_SARIF"); fi
+            if [ -n "$WF_JUNIT" ]; then args+=(--junit "$WF_JUNIT"); fi
+            if [ -n "$WF_FIXES" ]; then args+=(--export-fixes "$WF_FIXES"); fi
+            add_gh_summary_flag
+            rc=0
+            wflux diff "${args[@]}" || rc=$?
+            ensure_gh_output_on_error "$rc"
+            if [ "$WF_FAIL_ON" = "none" ] && [ "$rc" -eq 2 ] && { [ -z "$WF_JSON" ] || [ -s "$WF_JSON" ]; }; then exit 0; fi
+            exit "$rc"
             ;;
-          mod-gate)
-            if [ -z "$WF_BASELINE" ] || [ -z "$WF_CANDIDATE" ]; then
-              echo "baseline and candidate inputs are required for mode=mod-gate" >&2
-              exit 1
-            fi
-            CMD=(wflux mod-gate "$WF_BASELINE" "$WF_CANDIDATE" --profile "$WF_PROFILE" --mass-kg "$WF_MASS_KG" --format json --out "$WF_JSON_PATH" --html "$WF_REPORT_PATH")
-            if [ -n "$WF_POLICY" ]; then
-              CMD+=(--policy "$WF_POLICY")
-            fi
-            "${CMD[@]}"
-            wflux verify-mod-gate "$WF_JSON_PATH" --format text
-            ;;
+
           batch)
-            read -r -a BATCH_INPUTS <<< "$WF_INPUTS_PATH"
-            CMD=(wflux batch "${BATCH_INPUTS[@]}" --profile "$WF_PROFILE" --sarif "$WF_SARIF_PATH" --report "$WF_REPORT_PATH")
-            if [ -n "$WF_POLICY" ]; then
-              CMD+=(--policy "$WF_POLICY")
-            fi
-            "${CMD[@]}"
+            target="${WF_INPUTS_PATH:-${cand:-./rollouts}}"
+            if [[ "$target" == -* ]]; then target="./$target"; fi
+            fail_on="${WF_FAIL_ON:-any-failure}"
+            args=("$target" --fail-on "$fail_on")
+            add_common_policy_flags
+            if [ -n "$WF_REPORT" ]; then args+=(--report "$WF_REPORT"); fi
+            if [ -n "$WF_JSON" ]; then args+=(--json "$WF_JSON"); fi
+            if [ -n "$WF_SARIF" ]; then args+=(--sarif "$WF_SARIF"); fi
+            if [ -n "$WF_JUNIT" ]; then args+=(--junit "$WF_JUNIT"); fi
+            if [ -n "$WF_CSV" ]; then args+=(--csv "$WF_CSV"); fi
+            if [ -n "$WF_FIXES" ]; then args+=(--export-fixes "$WF_FIXES"); fi
+            add_gh_summary_flag
+            rc=0
+            wflux batch "${args[@]}" || rc=$?
+            ensure_gh_output_on_error "$rc"
+            if [ "$WF_FAIL_ON" = "none" ] && [ "$rc" -eq 2 ] && { [ -z "$WF_JSON" ] || [ -s "$WF_JSON" ]; }; then exit 0; fi
+            exit "$rc"
             ;;
+
+          gate|audit-gate)
+            if [ -z "$cand" ]; then
+              echo "::error::inputs.candidate is required for mode=gate"
+              exit 2
+            fi
+            args=("$cand")
+            if [ -n "$baseline_arg" ]; then args+=(--baseline "$baseline_arg"); fi
+            if [ -n "$WF_POLICY_BASE" ]; then args+=(--policy-base "$WF_POLICY_BASE"); fi
+            if [ -n "$WF_POLICY_CAND" ]; then args+=(--policy-cand "$WF_POLICY_CAND"); fi
+            if [ -n "$WF_MIN_EVALUATED" ]; then args+=(--min-evaluated "$WF_MIN_EVALUATED"); fi
+            if [ -n "$perturb" ]; then args+=(--perturb "$perturb"); fi
+            add_common_policy_flags
+            if [ -n "$WF_REPORT" ]; then args+=(--report "$WF_REPORT"); fi
+            if [ -n "$WF_JSON" ]; then args+=(--json "$WF_JSON"); fi
+            if [ -n "$WF_SARIF" ]; then args+=(--sarif "$WF_SARIF"); fi
+            if [ -n "$WF_JUNIT" ]; then args+=(--junit "$WF_JUNIT"); fi
+            if [ -n "$WF_FIXES" ]; then args+=(--export-fixes "$WF_FIXES"); fi
+            add_gh_summary_flag
+            if [ ! -f "$cand" ]; then
+              echo "::error::Candidate input file not found: $cand"
+              ensure_gh_output_on_error 2
+              exit 2
+            fi
+            rc=0
+            wflux gate "${args[@]}" || rc=$?
+            ensure_gh_output_on_error "$rc"
+            if [ "$WF_FAIL_ON" = "none" ] && [ "$rc" -eq 2 ] && { [ -z "$WF_JSON" ] || [ -s "$WF_JSON" ]; }; then exit 0; fi
+            exit "$rc"
+            ;;
+
+          mod-gate)
+            if [ -z "$WF_BASELINE" ] || [ -z "$cand" ]; then
+              echo "::error::inputs.baseline and inputs.candidate are required for mode=mod-gate"
+              exit 2
+            fi
+            if [ ! -f "$WF_BASELINE" ] || [ ! -f "$cand" ]; then
+              echo "::error::Baseline or candidate input file not found for mode=mod-gate"
+              ensure_gh_output_on_error 2
+              exit 2
+            fi
+            args=("$baseline_arg" "$cand" --mass-kg "${WF_MASS_KG:-85}")
+            if [ -n "$WF_CAND_MASS_KG" ]; then args+=(--candidate-mass-kg "$WF_CAND_MASS_KG"); fi
+            if [ -n "$WF_BODY_REGION" ]; then args+=(--body-region "$WF_BODY_REGION"); fi
+            if [ "$WF_SELF_EVOLVING" = "true" ]; then args+=(--self-evolving-ml); fi
+            if [ "$WF_UNFORESEEN" = "true" ]; then args+=(--unforeseen); fi
+            if [ -n "$WF_BASELINE_ONNX" ]; then args+=(--baseline-onnx "$WF_BASELINE_ONNX"); fi
+            if [ -n "$WF_CANDIDATE_ONNX" ]; then args+=(--candidate-onnx "$WF_CANDIDATE_ONNX"); fi
+            add_common_policy_flags
+            if [ -n "$WF_REPORT" ]; then args+=(--html "$WF_REPORT"); fi
+            if [ -n "$WF_SARIF" ]; then args+=(--sarif "$WF_SARIF"); fi
+            if [ -n "$WF_JUNIT" ]; then args+=(--junit "$WF_JUNIT"); fi
+            if [ -n "$WF_JSON" ]; then
+              args+=(--format json --out "$WF_JSON")
+            else
+              args+=(--format text)
+            fi
+            add_gh_summary_flag
+            rc=0
+            wflux mod-gate "${args[@]}" || rc=$?
+            ensure_gh_output_on_error "$rc"
+            if [ "$WF_FAIL_ON" = "none" ] && { [ "$rc" -eq 1 ] || [ "$rc" -eq 2 ]; } && { [ -z "$WF_JSON" ] || [ -s "$WF_JSON" ]; }; then exit 0; fi
+            exit "$rc"
+            ;;
+
+          onnx-budget)
+            if [ -z "$cand" ]; then
+              echo "::error::inputs.candidate is required for mode=onnx-budget"
+              exit 2
+            fi
+            fail_on="${WF_FAIL_ON:-over-budget}"
+            args=("$cand" --hardware "${WF_HARDWARE:-thor-humanoid}" --hz "${WF_HZ:-200}" --fail-on "$fail_on")
+            if [ -n "$WF_JSON" ]; then args+=(--json "$WF_JSON"); fi
+            add_gh_summary_flag
+            rc=0
+            wflux check-onnx-budget "${args[@]}" || rc=$?
+            ensure_gh_output_on_error "$rc"
+            if [ "$WF_FAIL_ON" = "none" ] && [ "$rc" -eq 2 ] && { [ -z "$WF_JSON" ] || [ -s "$WF_JSON" ]; }; then exit 0; fi
+            exit "$rc"
+            ;;
+
+          curate)
+            target="${WF_INPUTS_PATH:-$cand}"
+            if [ -z "$target" ]; then
+              echo "::error::inputs.candidate or inputs.inputs-path is required for mode=curate"
+              exit 2
+            fi
+            args=("$target" --k-iqr "${WF_K_IQR:-1.5}" --chunk-size "${WF_CHUNK_SIZE:-16}" --json)
+            if [ "$WF_IGNORE_NK" = "true" ]; then args+=(--ignore-non-kinematic); fi
+            if [ -n "$WF_JSON" ]; then args+=(--out "$WF_JSON"); fi
+            if [ "$WF_FAIL_ON" != "none" ]; then args+=(--fail-on-issues); fi
+            rc=0
+            wflux curate "${args[@]}" || rc=$?
+            if [ "$WF_FAIL_ON" = "none" ] && [ "$rc" -ne 0 ]; then rc=0; fi
+            exit "$rc"
+            ;;
+
+          chunk-audit)
+            if [ -z "$cand" ]; then
+              echo "::error::inputs.candidate is required for mode=chunk-audit"
+              exit 2
+            fi
+            args=("$cand" --chunk-size "${WF_CHUNK_SIZE:-16}" --control-hz "${WF_HZ:-30}" --json)
+            if [ "$WF_IGNORE_NK" = "true" ]; then args+=(--ignore-non-kinematic); fi
+            if [ -n "$WF_JSON" ]; then args+=(--out "$WF_JSON"); fi
+            if [ "$WF_FAIL_ON" != "none" ]; then args+=(--fail-on-issues); fi
+            rc=0
+            wflux chunk-audit "${args[@]}" || rc=$?
+            if [ "$WF_FAIL_ON" = "none" ] && [ "$rc" -ne 0 ]; then rc=0; fi
+            exit "$rc"
+            ;;
+
+          sim-check)
+            sim_cfg="${cand:-$WF_BASELINE}"
+            if [ -z "$sim_cfg" ]; then
+              echo "::error::inputs.candidate (sim env config) is required for mode=sim-check"
+              exit 2
+            fi
+            args=("$sim_cfg" --json)
+            if [ -n "$WF_SIM_TARGET" ]; then args+=(--target "$WF_SIM_TARGET"); fi
+            if [ -n "$WF_SIM_ONNX" ]; then args+=(--onnx "$WF_SIM_ONNX"); fi
+            if [ -n "$WF_JSON" ]; then args+=(--out "$WF_JSON"); fi
+            if [ "$WF_FAIL_ON" != "none" ]; then args+=(--fail-on-issues); fi
+            rc=0
+            wflux sim-check "${args[@]}" || rc=$?
+            if [ "$WF_FAIL_ON" = "none" ] && [ "$rc" -ne 0 ]; then rc=0; fi
+            exit "$rc"
+            ;;
+
           *)
-            echo "Unsupported mode: $WF_MODE (expected diff, mod-gate, or batch)" >&2
-            exit 1
+            echo "::error::Unsupported WorldFlux action mode '$WF_MODE'. Expected one of: audit, diff, batch, gate, mod-gate, onnx-budget, curate, chunk-audit, sim-check"
+            exit 2
             ;;
         esac

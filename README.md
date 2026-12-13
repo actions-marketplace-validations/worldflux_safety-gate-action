@@ -1,110 +1,58 @@
-# worldflux/safety-gate-action
+# WorldFlux safety gate GitHub Action (`worldflux/safety-gate-action@v1`)
 
-GitHub Action wrapper for [`worldflux-cli`](https://pypi.org/project/worldflux-cli/) (`wflux`). Run deterministic P01-P12 safety checks, baseline-vs-PR rollout diffs, and EU Machinery Regulation 2023/1230 substantial modification gates (`mod-gate`) inside your own GitHub runner. Raw `.mcap` bags, LeRobot `.jsonl` rollouts, and policy weights never leave your runner.
+Zero-upload WF-12 (`P01-P12`) and EU Machinery Regulation `2023/1230` Art. 3(16) CI safety gate powered by [`worldflux-cli` (`wflux`)](https://pypi.org/project/worldflux-cli/). Runs offline on standard CPU runners with zero raw telemetry uploaded.
 
-## Quick start: PR regression diff
-
-Compare recorded ROS 2 `.mcap` or LeRobot `.jsonl` rollouts from `main` and a pull request branch, write an HTML diff report, and append a Markdown summary directly to the GitHub Actions job page:
+## Quick start (PR regression diff)
 
 ```yaml
-name: Robot Safety Gate
+name: WorldFlux Physical AI Safety Gate
 on: [pull_request]
 
+permissions:
+  contents: read
+
 jobs:
-  mcap-diff:
+  worldflux-safety:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-
-      - name: Check safety regressions
+      - name: Run WorldFlux PR Regression Diff
         uses: worldflux/safety-gate-action@v1
         with:
           mode: diff
           baseline: ./rollouts/main_baseline.mcap
           candidate: ./rollouts/pr_candidate.mcap
+          profile: iso15066
           fail-on: regression
-          report-path: ./pr_diff.html
-          json-path: ./pr_diff.json
+          report-path: ./worldflux-out/pr_diff.html
+          json-path: ./worldflux-out/pr_diff.json
+          sarif-path: ./worldflux-out/worldflux.sarif
+          github-summary: 'true'
 ```
 
-If any P01-P12 safety gate regresses or human clearance drops by more than `0.15 m`, `wflux diff` exits with code `2` and blocks the merge.
+## Supported Modes (`inputs.mode`)
 
-## EU 2023/1230 & R15.08-3 modification gate
-
-For OTA software or parameter updates in shared-space cobot and AMR deployments, `mode: mod-gate` evaluates kinetic energy deltas (`--mass-kg`), speed-bound drift, and P01-P12 silent failures, then verifies the SHA-256 tamper-evident receipt with `wflux verify-mod-gate`:
-
-```yaml
-- name: EU 2023/1230 substantial modification gate
-  uses: worldflux/safety-gate-action@v1
-  with:
-    mode: mod-gate
-    baseline: ./rollouts/released.mcap
-    candidate: ./rollouts/candidate.mcap
-    profile: iso15066
-    mass-kg: '85'
-    report-path: ./eu_2023_1230_dossier.html
-    json-path: ./eu_2023_1230_mod_gate.json
-```
-
-## Fleet SARIF upload to code scanning
-
-Scan a directory of `.mcap` or `.jsonl` rollouts in `mode: batch` and upload SARIF 2.1.0 findings to the repository Security tab:
-
-```yaml
-jobs:
-  fleet-sarif:
-    runs-on: ubuntu-latest
-    permissions:
-      security-events: write
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Audit rollout directory
-        uses: worldflux/safety-gate-action@v1
-        with:
-          mode: batch
-          inputs-path: ./rollouts
-          profile: warehouse-amr
-          sarif-path: ./worldflux.sarif
-          report-path: ./fleet_heatmap.html
-
-      - uses: github/codeql-action/upload-sarif@v3
-        if: always()
-        with:
-          sarif_file: ./worldflux.sarif
-```
-
-## Inputs
-
-| Input | Default | Description |
+| Mode | Required Inputs | Behavior |
 | :--- | :--- | :--- |
-| `mode` | `diff` | Execution mode: `diff`, `mod-gate`, or `batch`. |
-| `baseline` | `''` | Baseline rollout path (`.mcap`, `.jsonl`, `.json`) for `diff` or `mod-gate`. |
-| `candidate` | `''` | Candidate PR rollout path for `diff` or `mod-gate`. |
-| `inputs-path` | `./rollouts` | Directory or space-separated file paths for `batch`. |
-| `profile` | `iso15066` | Safety profile: `iso15066`, `warehouse-amr`, or `hospital-sidewalk`. |
-| `policy` | `''` | Optional path to a custom `.toml` policy file. |
-| `mass-kg` | `85` | Robot mass in kg used for kinetic energy delta checks in `mod-gate`. |
-| `fail-on` | `regression` | Exit behavior in `diff` mode (`regression` or `none`). |
-| `report-path` | `worldflux_report.html` | Output HTML report path. |
-| `json-path` | `worldflux_receipt.json` | Output JSON diff or `mod-gate` receipt path. |
-| `sarif-path` | `worldflux.sarif` | Output SARIF 2.1.0 path in `batch` mode. |
-| `github-summary` | `true` | Append PR Markdown summary to `GITHUB_STEP_SUMMARY` in `diff` mode. |
-| `cli-version` | `2.4.0` | PyPI `worldflux-cli` version (`2.4.0` or `latest`). |
+| `audit` (default) | `candidate` (or legacy `policy`) | Audits one `.mcap`, `.parquet`, `.jsonl`, `.json`, or inspects `.onnx` weights (checks `nan_inf_weight_count`). |
+| `diff` | `baseline`, `candidate` | Compares baseline vs. PR rollout for P01-P12 gate regressions and clearance drops. |
+| `batch` | `inputs-path` (default `.`) | Audits a fleet directory (`./rollouts`) and optionally writes `sarif-path`, `junit-path`, `csv-path`, and `report-path` HTML heatmap. |
+| `gate` | `candidate` | Unified release gate combining nominal + 4 counterfactual sweeps, optional `baseline`, `policy-base`, `policy-cand`, and `min-evaluated`. |
+| `mod-gate` | `baseline`, `candidate` | EU 2023/1230 Art. 3(16) Substantial Modification Gate (`mass-kg`, `candidate-mass-kg`, `body-region`, `self-evolving-ml`, `unforeseen`, `baseline-onnx`, `candidate-onnx`, `sarif-path`, `junit-path`). |
+| `onnx-budget` | `candidate` | Static edge latency heuristic check (`hardware`: `thor-humanoid`/`l4-cloud`/`orin-agx`/`orin-nano`/`x86-cpu`, `hz`: `200`/`100`/`50`/`20`). |
+
+## Optional inputs and codec support
+
+- `policy-file`: Custom `worldflux.toml` path overriding `profile`.
+- `perturb` / `scenarios`: Comma-separated counterfactual sweeps (e.g. `blind-corner,wet-floor`) forwarded to `audit`, `diff`, and `gate` modes.
+- `junit-path` / `csv-path` / `export-fixes`: Opt-in output artifact paths for JUnit XML, fleet RFC-4180 CSV, and hard-negative `.jsonl` frames.
+- `python-version`: Python version pin for `actions/setup-python` (defaults to `3.12`).
+- `ignore-non-kinematic: 'true'` passes `--ignore-non-kinematic` to skip auxiliary ROS 2 topics (`/tf`, `/rosout`, `/clock`, `/diagnostics`, `CameraInfo`, `Image`).
+- `install-zstd: 'true'` (default) installs `zstandard` automatically on Python `< 3.14` for ROS 2 Zstd `.mcap` chunks (Python `>= 3.14` uses stdlib `compression.zstd`).
+- `install-lz4: 'true'` installs `lz4` for ROS 2 LZ4 `.mcap` chunks.
+- `install-parquet: 'true'` installs `pyarrow` for LeRobot `.parquet` trajectories.
 
 ## Outputs
 
-| Output | Description |
-| :--- | :--- |
-| `report-path` | Path to the generated HTML report or dossier. |
-| `json-path` | Path to the generated JSON receipt. |
-| `sarif-path` | Path to the generated SARIF 2.1.0 file. |
+`passed`, `failure_count`, `verdict`, `report_path`, `json_path`, `sarif_path`, `junit_path`, `report_sha256` are written to `$GITHUB_OUTPUT` whenever available (including on failing exits), even when `github-summary: 'false'`.
 
-## Browser audit & sample deliverable
-
-- **Zero-upload browser RAM inspector**: inspect a `.mcap` v0 bag or LeRobot episode locally at [worldflux.ai/audit](https://worldflux.ai/audit).
-- **Sample 48h empirical report**: [RoboDojo 788k P01-P12 sample deliverable](https://worldflux.ai/sample-reports/robodojo-788k-sample-deliverable.html).
-
-## License
-
-MIT. See [LICENSE](LICENSE).
