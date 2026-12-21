@@ -203,7 +203,7 @@ runs:
         if [ -f "$WF_ACTION_PATH/../../packages/worldflux-cli/pyproject.toml" ]; then
           python -m pip install --no-deps "$WF_ACTION_PATH/../../packages/worldflux-cli"
         else
-          python -m pip install 'worldflux-cli>=2.5.0'
+          python -m pip install 'worldflux-cli>=2.6.0'
         fi
         if [ "$WF_INSTALL_ZSTD" = "true" ]; then
           if ! python -c "import sys; raise SystemExit(0 if sys.version_info >= (3, 14) else 1)"; then
