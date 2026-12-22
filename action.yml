@@ -58,7 +58,7 @@ inputs:
     required: false
     default: 'false'
   fail-on:
-    description: 'Failure gate condition (defaults per mode: unsafe-collision / regression / any-failure / over-budget; `none` never fails)'
+    description: 'Failure gate condition (defaults per mode: unsafe-collision / regression / any-failure / over-budget; `none` reports findings without blocking, but invalid input and execution errors still fail)'
     required: false
     default: ''
   mass-kg:
@@ -94,9 +94,9 @@ inputs:
     required: false
     default: 'thor-humanoid'
   hz:
-    description: 'Control loop rate in Hz for `onnx-budget` or `chunk-audit` (200, 100, 50, 30, or 20)'
+    description: 'Control loop rate in Hz (default 200 for `onnx-budget`, 30 for `chunk-audit`)'
     required: false
-    default: '200'
+    default: ''
   chunk-size:
     description: 'Action chunk horizon in steps for `curate` and `chunk-audit` (default 16)'
     required: false
@@ -158,6 +158,12 @@ inputs:
     required: false
     default: '3.12'
 outputs:
+  outcome:
+    description: 'One of pass, finding, review, incomplete, or error. Preserved in advisory mode.'
+    value: ${{ steps.run-gate.outputs.outcome }}
+  exit_code:
+    description: 'Original CLI exit code before action policy, or 2 if input validation stopped the run'
+    value: ${{ steps.run-gate.outputs.exit_code }}
   passed:
     description: 'Boolean string (`true` or `false`) indicating whether the safety gate passed'
     value: ${{ steps.run-gate.outputs.passed }}
@@ -203,18 +209,18 @@ runs:
         if [ -f "$WF_ACTION_PATH/../../packages/worldflux-cli/pyproject.toml" ]; then
           python -m pip install --no-deps "$WF_ACTION_PATH/../../packages/worldflux-cli"
         else
-          python -m pip install 'worldflux-cli>=2.6.0'
+          python -m pip install 'worldflux-cli>=2.6.0,<3.0.0'
         fi
         if [ "$WF_INSTALL_ZSTD" = "true" ]; then
           if ! python -c "import sys; raise SystemExit(0 if sys.version_info >= (3, 14) else 1)"; then
-            python -m pip install zstandard
+            python -m pip install 'zstandard>=0.22,<1.0'
           fi
         fi
         if [ "$WF_INSTALL_LZ4" = "true" ]; then
-          python -m pip install lz4
+          python -m pip install 'lz4>=4.0,<5.0'
         fi
         if [ "$WF_INSTALL_PARQUET" = "true" ]; then
-          python -m pip install pyarrow
+          python -m pip install 'pyarrow>=15.0,<25.0'
         fi
 
     - name: Run WorldFlux Safety Gate
@@ -258,6 +264,14 @@ runs:
       run: |
         set -euo pipefail
 
+        # No CLI result exists on a preflight failure. Do not advertise old artifacts.
+        preflight_error() {
+          if [ -n "${GITHUB_OUTPUT:-}" ]; then
+            printf '%s\n' outcome=error exit_code=2 passed=false failure_count=1 verdict=FAIL_CLI_ERROR \
+              report_path= json_path= sarif_path= junit_path= report_sha256= >> "$GITHUB_OUTPUT"
+          fi
+        }
+        trap preflight_error EXIT
         cand="$WF_CANDIDATE"
         policy_file="$WF_POLICY_FILE"
         if [ -n "$WF_LEGACY_POLICY" ]; then
@@ -276,7 +290,7 @@ runs:
 
         for out_file in "$WF_REPORT" "$WF_JSON" "$WF_SARIF" "$WF_JUNIT" "$WF_CSV" "$WF_FIXES"; do
           if [ -n "$out_file" ]; then
-            mkdir -p "$(dirname "$out_file")"
+            mkdir -p -- "$(dirname -- "$out_file")"
           fi
         done
 
@@ -298,27 +312,21 @@ runs:
           fi
         }
 
-        ensure_gh_output_on_error() {
-          local exit_rc="$1"
-          if [ "$exit_rc" -ne 0 ] && [ -n "${GITHUB_OUTPUT:-}" ]; then
-            if ! grep -q '^verdict=' "$GITHUB_OUTPUT" 2>/dev/null; then
-              local rpt_s json_s sarif_s junit_s
-              rpt_s="$(printf '%s' "$WF_REPORT" | tr -d '\r\n')"
-              json_s="$(printf '%s' "$WF_JSON" | tr -d '\r\n')"
-              sarif_s="$(printf '%s' "$WF_SARIF" | tr -d '\r\n')"
-              junit_s="$(printf '%s' "$WF_JUNIT" | tr -d '\r\n')"
-              {
-                echo "passed=false"
-                echo "failure_count=1"
-                echo "verdict=FAIL_CLI_ERROR"
-                echo "report_path=$rpt_s"
-                echo "json_path=$json_s"
-                echo "sarif_path=$sarif_s"
-                echo "junit_path=$junit_s"
-                echo "report_sha256="
-              } >> "$GITHUB_OUTPUT"
-            fi
-          fi
+        run_check() {
+          # Only the current invocation may establish that an evaluation ran.
+          # Never infer success from a possibly stale json-path in the workspace.
+          local rc=0
+          result="$(mktemp)"
+          trap 'rm -f -- "$result"' EXIT
+          case "$2" in
+            curate|chunk-audit|sim-check|inspect-onnx)
+              "$@" > "$result" || rc=$?
+              ;;
+            *)
+              GITHUB_OUTPUT="$result" "$@" || rc=$?
+              ;;
+          esac
+          python -I -X utf8 "$GITHUB_ACTION_PATH/report.py" "$2" "$rc" "$result"
         }
 
         case "$WF_MODE" in
@@ -335,47 +343,8 @@ runs:
               if [ -n "$WF_JSON" ]; then
                 args+=(--json "$WF_JSON")
               fi
-              onnx_cmd_rc=0
-              out_json="$(wflux inspect-onnx "${args[@]}")" || onnx_cmd_rc=$?
-              printf '%s\n' "$out_json"
-              if [ "$onnx_cmd_rc" -ne 0 ]; then
-                ensure_gh_output_on_error "$onnx_cmd_rc"
-                exit "$onnx_cmd_rc"
-              fi
-              sha="$(printf '%s' "$out_json" | python -c "import json,sys; sys.stdout.write(str(json.load(sys.stdin).get('file_sha256','')))" | tr -d '\r\n')"
-              nan_inf="$(printf '%s' "$out_json" | python -c "import json,sys; sys.stdout.write(str(int(json.load(sys.stdin).get('nan_inf_weight_count',0))))" | tr -d '\r\n')"
-              ext_missing="$(printf '%s' "$out_json" | python -c "import json,sys; d=json.load(sys.stdin); sys.stdout.write('1' if d.get('external_data_missing') or (d.get('has_external_data') and d.get('external_data_verified') is not True) else '0')" | tr -d '\r\n')"
-              fail_on="${WF_FAIL_ON:-unsafe-collision}"
-              onnx_passed="true"
-              onnx_verdict="INSPECTED"
-              onnx_rc=0
-              if [ "$nan_inf" -gt 0 ] && [ "$fail_on" != "none" ]; then
-                onnx_passed="false"
-                onnx_verdict="FAIL_NAN_WEIGHTS"
-                onnx_rc=2
-              elif [ "$ext_missing" = "1" ] && [ "$fail_on" != "none" ]; then
-                onnx_passed="false"
-                onnx_verdict="FAIL_EXTERNAL_DATA"
-                onnx_rc=2
-              fi
-              if [ "$WF_GH_SUMMARY" = "true" ] && [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
-                cand_safe="$(printf '%s' "$cand" | tr -d '`<>\r\n')"
-                printf '## WorldFlux ONNX Checkpoint Inspection\n\n- File: `%s`\n- Verdict: `%s` (NaN/Inf weights: `%s`, External data issue: `%s`)\n- SHA-256: `%s`\n\n' "$cand_safe" "$onnx_verdict" "$nan_inf" "$ext_missing" "$sha" >> "$GITHUB_STEP_SUMMARY"
-              fi
-              if [ -n "${GITHUB_OUTPUT:-}" ]; then
-                wf_json_safe="$(printf '%s' "$WF_JSON" | tr -d '\r\n')"
-                {
-                  echo "passed=$onnx_passed"
-                  echo "failure_count=$((nan_inf + ext_missing))"
-                  echo "verdict=$onnx_verdict"
-                  echo "report_path="
-                  echo "json_path=$wf_json_safe"
-                  echo "sarif_path="
-                  echo "junit_path="
-                  echo "report_sha256=$sha"
-                } >> "$GITHUB_OUTPUT"
-              fi
-              exit "$onnx_rc"
+              run_check wflux inspect-onnx "${args[@]}"
+              exit $?
             fi
             fail_on="${WF_FAIL_ON:-unsafe-collision}"
             args=("$cand" --fail-on "$fail_on")
@@ -387,11 +356,7 @@ runs:
             if [ -n "$WF_JUNIT" ]; then args+=(--junit "$WF_JUNIT"); fi
             if [ -n "$WF_FIXES" ]; then args+=(--export-fixes "$WF_FIXES"); fi
             add_gh_summary_flag
-            rc=0
-            wflux audit "${args[@]}" || rc=$?
-            ensure_gh_output_on_error "$rc"
-            if [ "$WF_FAIL_ON" = "none" ] && [ "$rc" -eq 2 ] && { [ -z "$WF_JSON" ] || [ -s "$WF_JSON" ]; }; then exit 0; fi
-            exit "$rc"
+            run_check wflux audit "${args[@]}"
             ;;
 
           diff)
@@ -409,11 +374,7 @@ runs:
             if [ -n "$WF_JUNIT" ]; then args+=(--junit "$WF_JUNIT"); fi
             if [ -n "$WF_FIXES" ]; then args+=(--export-fixes "$WF_FIXES"); fi
             add_gh_summary_flag
-            rc=0
-            wflux diff "${args[@]}" || rc=$?
-            ensure_gh_output_on_error "$rc"
-            if [ "$WF_FAIL_ON" = "none" ] && [ "$rc" -eq 2 ] && { [ -z "$WF_JSON" ] || [ -s "$WF_JSON" ]; }; then exit 0; fi
-            exit "$rc"
+            run_check wflux diff "${args[@]}"
             ;;
 
           batch)
@@ -429,11 +390,7 @@ runs:
             if [ -n "$WF_CSV" ]; then args+=(--csv "$WF_CSV"); fi
             if [ -n "$WF_FIXES" ]; then args+=(--export-fixes "$WF_FIXES"); fi
             add_gh_summary_flag
-            rc=0
-            wflux batch "${args[@]}" || rc=$?
-            ensure_gh_output_on_error "$rc"
-            if [ "$WF_FAIL_ON" = "none" ] && [ "$rc" -eq 2 ] && { [ -z "$WF_JSON" ] || [ -s "$WF_JSON" ]; }; then exit 0; fi
-            exit "$rc"
+            run_check wflux batch "${args[@]}"
             ;;
 
           gate|audit-gate)
@@ -456,14 +413,9 @@ runs:
             add_gh_summary_flag
             if [ ! -f "$cand" ]; then
               echo "::error::Candidate input file not found: $cand"
-              ensure_gh_output_on_error 2
               exit 2
             fi
-            rc=0
-            wflux gate "${args[@]}" || rc=$?
-            ensure_gh_output_on_error "$rc"
-            if [ "$WF_FAIL_ON" = "none" ] && [ "$rc" -eq 2 ] && { [ -z "$WF_JSON" ] || [ -s "$WF_JSON" ]; }; then exit 0; fi
-            exit "$rc"
+            run_check wflux gate "${args[@]}"
             ;;
 
           mod-gate)
@@ -473,7 +425,6 @@ runs:
             fi
             if [ ! -f "$WF_BASELINE" ] || [ ! -f "$cand" ]; then
               echo "::error::Baseline or candidate input file not found for mode=mod-gate"
-              ensure_gh_output_on_error 2
               exit 2
             fi
             args=("$baseline_arg" "$cand" --mass-kg "${WF_MASS_KG:-85}")
@@ -493,11 +444,7 @@ runs:
               args+=(--format text)
             fi
             add_gh_summary_flag
-            rc=0
-            wflux mod-gate "${args[@]}" || rc=$?
-            ensure_gh_output_on_error "$rc"
-            if [ "$WF_FAIL_ON" = "none" ] && { [ "$rc" -eq 1 ] || [ "$rc" -eq 2 ]; } && { [ -z "$WF_JSON" ] || [ -s "$WF_JSON" ]; }; then exit 0; fi
-            exit "$rc"
+            run_check wflux mod-gate "${args[@]}"
             ;;
 
           onnx-budget)
@@ -509,11 +456,7 @@ runs:
             args=("$cand" --hardware "${WF_HARDWARE:-thor-humanoid}" --hz "${WF_HZ:-200}" --fail-on "$fail_on")
             if [ -n "$WF_JSON" ]; then args+=(--json "$WF_JSON"); fi
             add_gh_summary_flag
-            rc=0
-            wflux check-onnx-budget "${args[@]}" || rc=$?
-            ensure_gh_output_on_error "$rc"
-            if [ "$WF_FAIL_ON" = "none" ] && [ "$rc" -eq 2 ] && { [ -z "$WF_JSON" ] || [ -s "$WF_JSON" ]; }; then exit 0; fi
-            exit "$rc"
+            run_check wflux check-onnx-budget "${args[@]}"
             ;;
 
           curate)
@@ -522,14 +465,16 @@ runs:
               echo "::error::inputs.candidate or inputs.inputs-path is required for mode=curate"
               exit 2
             fi
+            if [[ "$target" == -* ]]; then target="./$target"; fi
             args=("$target" --k-iqr "${WF_K_IQR:-1.5}" --chunk-size "${WF_CHUNK_SIZE:-16}" --json)
             if [ "$WF_IGNORE_NK" = "true" ]; then args+=(--ignore-non-kinematic); fi
             if [ -n "$WF_JSON" ]; then args+=(--out "$WF_JSON"); fi
-            if [ "$WF_FAIL_ON" != "none" ]; then args+=(--fail-on-issues); fi
-            rc=0
-            wflux curate "${args[@]}" || rc=$?
-            if [ "$WF_FAIL_ON" = "none" ] && [ "$rc" -ne 0 ]; then rc=0; fi
-            exit "$rc"
+            if [ "$WF_FAIL_ON" = "review" ]; then
+              args+=(--fail-on-review)
+            else
+              args+=(--fail-on-issues)
+            fi
+            run_check wflux curate "${args[@]}"
             ;;
 
           chunk-audit)
@@ -540,15 +485,12 @@ runs:
             args=("$cand" --chunk-size "${WF_CHUNK_SIZE:-16}" --control-hz "${WF_HZ:-30}" --json)
             if [ "$WF_IGNORE_NK" = "true" ]; then args+=(--ignore-non-kinematic); fi
             if [ -n "$WF_JSON" ]; then args+=(--out "$WF_JSON"); fi
-            if [ "$WF_FAIL_ON" != "none" ]; then args+=(--fail-on-issues); fi
-            rc=0
-            wflux chunk-audit "${args[@]}" || rc=$?
-            if [ "$WF_FAIL_ON" = "none" ] && [ "$rc" -ne 0 ]; then rc=0; fi
-            exit "$rc"
+            args+=(--fail-on-issues)
+            run_check wflux chunk-audit "${args[@]}"
             ;;
 
           sim-check)
-            sim_cfg="${cand:-$WF_BASELINE}"
+            sim_cfg="${cand:-$baseline_arg}"
             if [ -z "$sim_cfg" ]; then
               echo "::error::inputs.candidate (sim env config) is required for mode=sim-check"
               exit 2
@@ -557,11 +499,8 @@ runs:
             if [ -n "$WF_SIM_TARGET" ]; then args+=(--target "$WF_SIM_TARGET"); fi
             if [ -n "$WF_SIM_ONNX" ]; then args+=(--onnx "$WF_SIM_ONNX"); fi
             if [ -n "$WF_JSON" ]; then args+=(--out "$WF_JSON"); fi
-            if [ "$WF_FAIL_ON" != "none" ]; then args+=(--fail-on-issues); fi
-            rc=0
-            wflux sim-check "${args[@]}" || rc=$?
-            if [ "$WF_FAIL_ON" = "none" ] && [ "$rc" -ne 0 ]; then rc=0; fi
-            exit "$rc"
+            args+=(--fail-on-issues)
+            run_check wflux sim-check "${args[@]}"
             ;;
 
           *)
