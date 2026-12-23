@@ -253,7 +253,7 @@ runs:
               python -m pip install --no-deps "$WF_ACTION_PATH/../../packages/worldflux-cli"
             fi
           else
-            python -m pip install "${pip_flags[@]}" 'worldflux-cli>=2.6.2,<3.0.0'
+            python -m pip install "${pip_flags[@]}" 'worldflux-cli>=2.6.3,<3.0.0'
           fi
           if [ "$WF_INSTALL_ZSTD" = "true" ]; then
             if ! python -c "import sys; raise SystemExit(0 if sys.version_info >= (3, 14) else 1)"; then
