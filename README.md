@@ -1,10 +1,10 @@
 # WorldFlux safety gate GitHub Action
 
-Run [`worldflux-cli` (`wflux`)](../../packages/worldflux-cli/README.md) on files already available to a CPU runner. The CLI reads inputs locally. Package installation uses the network, and GitHub receives workflow logs, summaries and any artifacts you choose to publish. Use a self-hosted runner when recordings must stay on your own infrastructure.
+Run [`worldflux-cli` (`wflux`)](https://github.com/worldflux/worldflux-cli) on files already available to a CPU runner. The CLI reads inputs locally. Package installation uses the network, and GitHub receives workflow logs, summaries and any artifacts you choose to publish. Use a self-hosted runner when recordings must stay on your own infrastructure.
 
 ## Check a pull request
 
-This example runs the version checked out in this repository. Keep `action.yml` and `report.py` together. For other repositories, the published action is `worldflux/safety-gate-action@v1`. Check its release revision before relying on changes in this branch.
+Pin `worldflux/safety-gate-action` to a release tag or commit SHA before relying on it in production CI.
 
 ```yaml
 name: WorldFlux Physical AI Safety Gate
@@ -20,7 +20,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       - name: Run WorldFlux PR Regression Diff
         id: comparison
-        uses: ./integrations/github-safety-action
+        uses: worldflux/safety-gate-action@v1
         with:
           mode: diff
           baseline: ./rollouts/main_baseline.mcap

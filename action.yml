@@ -157,6 +157,14 @@ inputs:
     description: 'Python version to set up when installing worldflux-cli'
     required: false
     default: '3.12'
+  wheelhouse-dir:
+    description: 'Optional local wheelhouse directory for air-gapped runners (--no-index --find-links)'
+    required: false
+    default: ''
+  offline:
+    description: 'Set to `true` to enforce offline installation (--no-index); requires wheelhouse-dir or pre-installed wflux'
+    required: false
+    default: 'false'
 outputs:
   outcome:
     description: 'One of pass, finding, review, incomplete, or error. Preserved in advisory mode.'
@@ -204,23 +212,60 @@ runs:
         WF_INSTALL_ZSTD: ${{ inputs.install-zstd }}
         WF_INSTALL_LZ4: ${{ inputs.install-lz4 }}
         WF_INSTALL_PARQUET: ${{ inputs.install-parquet }}
+        WF_WHEELHOUSE_DIR: ${{ inputs.wheelhouse-dir }}
+        WF_OFFLINE: ${{ inputs.offline }}
       run: |
         set -euo pipefail
-        if [ -f "$WF_ACTION_PATH/../../packages/worldflux-cli/pyproject.toml" ]; then
-          python -m pip install --no-deps "$WF_ACTION_PATH/../../packages/worldflux-cli"
-        else
-          python -m pip install 'worldflux-cli>=2.6.0,<3.0.0'
-        fi
-        if [ "$WF_INSTALL_ZSTD" = "true" ]; then
-          if ! python -c "import sys; raise SystemExit(0 if sys.version_info >= (3, 14) else 1)"; then
-            python -m pip install 'zstandard>=0.22,<1.0'
+        pip_flags=()
+        if [ -n "$WF_WHEELHOUSE_DIR" ]; then
+          if [ ! -d "$WF_WHEELHOUSE_DIR" ]; then
+            echo "wflux error: wheelhouse-dir does not exist or is not a directory: $WF_WHEELHOUSE_DIR" >&2
+            exit 2
           fi
+          pip_flags+=(--no-index --find-links "$WF_WHEELHOUSE_DIR")
         fi
-        if [ "$WF_INSTALL_LZ4" = "true" ]; then
-          python -m pip install 'lz4>=4.0,<5.0'
-        fi
-        if [ "$WF_INSTALL_PARQUET" = "true" ]; then
-          python -m pip install 'pyarrow>=15.0,<25.0'
+        if [ "$WF_OFFLINE" = "true" ] && [ -z "$WF_WHEELHOUSE_DIR" ]; then
+          if ! command -v wflux >/dev/null 2>&1; then
+            echo "wflux error: offline mode requires wheelhouse-dir or a pre-installed wflux executable on PATH." >&2
+            exit 2
+          fi
+          if [ "$WF_INSTALL_ZSTD" = "true" ]; then
+            if ! python -c "import sys; raise SystemExit(0 if sys.version_info >= (3, 14) else 1)"; then
+              if ! python -c "import zstandard" >/dev/null 2>&1; then
+                echo "wflux error: offline mode requires pre-installed zstandard (or pass wheelhouse-dir)." >&2
+                exit 2
+              fi
+            fi
+          fi
+          if [ "$WF_INSTALL_LZ4" = "true" ] && ! python -c "import lz4" >/dev/null 2>&1; then
+            echo "wflux error: offline mode requires pre-installed lz4 (or pass wheelhouse-dir)." >&2
+            exit 2
+          fi
+          if [ "$WF_INSTALL_PARQUET" = "true" ] && ! python -c "import pyarrow" >/dev/null 2>&1; then
+            echo "wflux error: offline mode requires pre-installed pyarrow (or pass wheelhouse-dir)." >&2
+            exit 2
+          fi
+        else
+          if [ -f "$WF_ACTION_PATH/../../packages/worldflux-cli/pyproject.toml" ]; then
+            if [ "$WF_OFFLINE" = "true" ] || [ -n "$WF_WHEELHOUSE_DIR" ]; then
+              python -m pip install --no-deps --no-build-isolation "${pip_flags[@]}" "$WF_ACTION_PATH/../../packages/worldflux-cli"
+            else
+              python -m pip install --no-deps "$WF_ACTION_PATH/../../packages/worldflux-cli"
+            fi
+          else
+            python -m pip install "${pip_flags[@]}" 'worldflux-cli>=2.6.1,<3.0.0'
+          fi
+          if [ "$WF_INSTALL_ZSTD" = "true" ]; then
+            if ! python -c "import sys; raise SystemExit(0 if sys.version_info >= (3, 14) else 1)"; then
+              python -m pip install "${pip_flags[@]}" 'zstandard>=0.22,<1.0'
+            fi
+          fi
+          if [ "$WF_INSTALL_LZ4" = "true" ]; then
+            python -m pip install "${pip_flags[@]}" 'lz4>=4.0,<5.0'
+          fi
+          if [ "$WF_INSTALL_PARQUET" = "true" ]; then
+            python -m pip install "${pip_flags[@]}" 'pyarrow>=15.0,<25.0'
+          fi
         fi
 
     - name: Run WorldFlux Safety Gate
