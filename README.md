@@ -2,6 +2,31 @@
 
 Run [`worldflux-cli` (`wflux`)](https://github.com/worldflux/worldflux-cli) on files already available to a CPU runner. The CLI reads inputs locally. Package installation uses the network, and GitHub receives workflow logs, summaries and any artifacts you choose to publish. Use a self-hosted runner when recordings must stay on your own infrastructure.
 
+## Licensing
+
+This GitHub Action is licensed under the [MIT License](LICENSE).
+
+The WorldFlux CLI (`worldflux-cli`) installed and executed by this Action is separately licensed. The MIT License for this wrapper does not grant additional rights to the CLI.
+
+| Action generation | CLI dependency | CLI license |
+| --- | --- | --- |
+| v1 compatibility release | `>=2.6.3,<3.0.0` | Apache-2.0 for CLI 2.6.3 |
+| v2 | `>=3.0.0,<4.0.0` | Business Source License 1.1 for CLI 3.0.0 |
+
+Historical Action tags and commit pins may use broader CLI dependency ranges. Review the exact `action.yml` and constrain the CLI version when reproducibility or license continuity is required.
+
+WorldFlux CLI v3.0.0 is source-available under the Business Source License 1.1 (`BUSL-1.1`). Non-production use is free. Its Additional Use Grant permits limited internal evaluation and advisory-only CI/CD subject to the license conditions.
+
+Production CI/CD gating and commercial operation of the CLI for third-party audit or hosted services require a separate commercial license unless otherwise permitted by the applicable CLI license.
+
+Setting `fail-on: none` alone does not establish eligibility for free production-connected evaluation. Review how the results and job status are actually used.
+
+CLI versions 2.6.0 through 2.6.3 retain their Apache-2.0 terms. The transition does not revoke rights previously granted for those versions.
+
+Review the [WorldFlux CLI source and license](https://github.com/worldflux/worldflux-cli) and the LICENSE accompanying the exact CLI version you install before enabling production gating.
+
+The v2 examples below require a published Action v2 release and an available compatible CLI 3.x release.
+
 ## Check a pull request
 
 Pin `worldflux/safety-gate-action` to a release tag or commit SHA before relying on it in production CI.
@@ -20,7 +45,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       - name: Run WorldFlux PR Regression Diff
         id: comparison
-        uses: worldflux/safety-gate-action@v1
+        uses: worldflux/safety-gate-action@v2
         with:
           mode: diff
           baseline: ./rollouts/main_baseline.mcap
