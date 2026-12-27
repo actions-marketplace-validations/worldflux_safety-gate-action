@@ -253,7 +253,7 @@ runs:
               python -m pip install --no-deps "$WF_ACTION_PATH/../../packages/worldflux-cli"
             fi
           else
-            python -m pip install "${pip_flags[@]}" 'worldflux-cli>=2.6.3,<3.0.0'
+            python -m pip install "${pip_flags[@]}" 'worldflux-cli>=3.0.0,<4.0.0'
           fi
           if [ "$WF_INSTALL_ZSTD" = "true" ]; then
             if ! python -c "import sys; raise SystemExit(0 if sys.version_info >= (3, 14) else 1)"; then
@@ -266,6 +266,11 @@ runs:
           if [ "$WF_INSTALL_PARQUET" = "true" ]; then
             python -m pip install "${pip_flags[@]}" 'pyarrow>=15.0,<25.0'
           fi
+        fi
+        actual="$(wflux --version)" || exit 2
+        if [[ ! "$actual" =~ ^wflux[[:space:]]3[.][0-9]+[.][0-9]+$ ]]; then
+          echo "wflux error: Action v2 requires a stable WorldFlux CLI 3.x.y release." >&2
+          exit 2
         fi
 
     - name: Run WorldFlux Safety Gate

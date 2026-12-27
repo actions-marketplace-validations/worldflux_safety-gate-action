@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import json
 import os
-from pathlib import Path
 import re
 import sys
+from pathlib import Path
 
 FIELDS = (
     "passed",
@@ -72,7 +72,7 @@ def json_result(command: str, code: int, path: Path) -> tuple[dict[str, str], in
         raise ValueError("command did not finish")
     data = json.loads(path.read_bytes())
     if not isinstance(data, dict):
-        raise ValueError("expected a JSON object")
+        raise TypeError("expected a JSON object")
 
     digest = data[JSON_CHECKS[command]]
     count = code
