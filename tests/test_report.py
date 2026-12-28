@@ -1,0 +1,268 @@
+"""Unit tests for safety-gate-action report.py decoupled exit-code handling."""
+
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+REPORT_PY = Path(__file__).resolve().parent.parent / "report.py"
+VALID_SHA = "a" * 64
+
+
+def _run_report(
+    cmd: str,
+    code: int,
+    payload_path: Path,
+    tmp_path: Path,
+    *,
+    fail_on: str = "",
+    expected_sha: str | None = VALID_SHA,
+) -> tuple[int, dict[str, str], str]:
+    gh_out = tmp_path / "gh_output.txt"
+    gh_sum = tmp_path / "gh_summary.md"
+    env = os.environ.copy()
+    env["GITHUB_OUTPUT"] = str(gh_out)
+    env["GITHUB_STEP_SUMMARY"] = str(gh_sum)
+    env["WF_GH_SUMMARY"] = "true"
+    if fail_on:
+        env["WF_ONNX_FAIL_ON"] = fail_on
+    else:
+        env.pop("WF_ONNX_FAIL_ON", None)
+    if expected_sha is not None:
+        env["WF_EXPECTED_FILE_SHA256"] = expected_sha
+    else:
+        env.pop("WF_EXPECTED_FILE_SHA256", None)
+    proc = subprocess.run(
+        [sys.executable, str(REPORT_PY), cmd, str(code), str(payload_path)],
+        capture_output=True,
+        text=True,
+        env=env,
+        check=False,
+    )
+    kv = {}
+    if gh_out.exists():
+        for line in gh_out.read_text(encoding="utf-8").splitlines():
+            if "=" in line:
+                k, v = line.split("=", 1)
+                kv[k] = v
+    return proc.returncode, kv, proc.stdout
+
+
+def test_inspect_onnx_clean_rc0(tmp_path: Path) -> None:
+    p = tmp_path / "ok.json"
+    p.write_text(json.dumps({
+        "file_sha256": VALID_SHA,
+        "nan_inf_weight_count": 0,
+        "tensor_issue_count": 0,
+        "has_external_data": False,
+        "external_data_missing": False,
+        "numeric_coverage": "COMPLETE",
+    }))
+    rc, kv, _ = _run_report("inspect-onnx", 0, p, tmp_path)
+    assert rc == 0
+    assert kv["verdict"] == "INSPECTED"
+    assert kv["outcome"] == "pass"
+    assert kv["passed"] == "true"
+
+
+def test_inspect_onnx_nan_rc0_legacy_contract(tmp_path: Path) -> None:
+    p = tmp_path / "nan0.json"
+    p.write_text(json.dumps({
+        "file_sha256": VALID_SHA,
+        "nan_inf_weight_count": 1,
+        "tensor_issue_count": 0,
+        "has_external_data": False,
+        "external_data_missing": False,
+        "numeric_coverage": "COMPLETE",
+    }))
+    rc, kv, _ = _run_report("inspect-onnx", 0, p, tmp_path)
+    assert rc == 2
+    assert kv["verdict"] == "FAIL_NAN_WEIGHTS"
+    assert kv["outcome"] == "finding"
+    assert kv["failure_count"] == "1"
+
+
+def test_inspect_onnx_nan_rc2_direct_contract(tmp_path: Path) -> None:
+    p = tmp_path / "nan2.json"
+    p.write_text(json.dumps({
+        "file_sha256": VALID_SHA,
+        "nan_inf_weight_count": 2,
+        "tensor_issue_count": 0,
+        "has_external_data": False,
+        "external_data_missing": False,
+        "numeric_coverage": "COMPLETE",
+    }))
+    # Default contract (no WF_FAIL_ON) MUST treat rc=2 as FAIL_CLI_ERROR.
+    rc_def, kv_def, _ = _run_report("inspect-onnx", 2, p, tmp_path)
+    assert rc_def == 2
+    assert kv_def["verdict"] == "FAIL_CLI_ERROR"
+    assert kv_def["outcome"] == "error"
+    # Explicit WF_FAIL_ON=nan-weights accepts valid complete finding receipt.
+    rc, kv, _ = _run_report("inspect-onnx", 2, p, tmp_path, fail_on="nan-weights")
+    assert rc == 2
+    assert kv["verdict"] == "FAIL_NAN_WEIGHTS"
+    assert kv["outcome"] == "finding"
+    assert kv["failure_count"] == "2"
+
+
+def test_inspect_onnx_rc2_incomplete_receipt_is_cli_error(tmp_path: Path) -> None:
+    p = tmp_path / "inc2.json"
+    p.write_text(json.dumps({
+        "file_sha256": VALID_SHA,
+        "nan_inf_weight_count": 1,
+        "has_external_data": False,
+        "external_data_missing": False,
+    }))
+    rc, kv, _ = _run_report("inspect-onnx", 2, p, tmp_path, fail_on="nan-weights")
+    assert rc == 2
+    assert kv["verdict"] == "FAIL_CLI_ERROR"
+    assert kv["outcome"] == "error"
+
+
+def test_inspect_onnx_rc2_without_finding_is_cli_error(tmp_path: Path) -> None:
+    p = tmp_path / "clean2.json"
+    p.write_text(json.dumps({
+        "file_sha256": VALID_SHA,
+        "nan_inf_weight_count": 0,
+        "tensor_issue_count": 0,
+        "has_external_data": False,
+        "external_data_missing": False,
+        "numeric_coverage": "COMPLETE",
+    }))
+    rc, kv, _ = _run_report("inspect-onnx", 2, p, tmp_path, fail_on="any-issue")
+    assert rc == 2
+    assert kv["verdict"] == "FAIL_CLI_ERROR"
+    assert kv["outcome"] == "error"
+
+
+def test_inspect_onnx_rc2_missing_file_is_cli_error(tmp_path: Path) -> None:
+    rc, kv, _ = _run_report("inspect-onnx", 2, tmp_path / "nope.json", tmp_path, fail_on="nan-weights")
+    assert rc == 2
+    assert kv["verdict"] == "FAIL_CLI_ERROR"
+    assert kv["outcome"] == "error"
+
+
+def test_inspect_onnx_missing_or_mismatched_expected_sha_rejected(tmp_path: Path) -> None:
+    p = tmp_path / "ok.json"
+    p.write_text(json.dumps({
+        "file_sha256": VALID_SHA,
+        "nan_inf_weight_count": 0,
+        "tensor_issue_count": 0,
+        "has_external_data": False,
+        "external_data_missing": False,
+        "numeric_coverage": "COMPLETE",
+    }))
+    rc_miss, kv_miss, _ = _run_report("inspect-onnx", 0, p, tmp_path, expected_sha=None)
+    assert rc_miss == 2 and kv_miss["verdict"] == "FAIL_CLI_ERROR"
+    rc_bad, kv_bad, _ = _run_report("inspect-onnx", 0, p, tmp_path, expected_sha="b" * 64)
+    assert rc_bad == 2 and kv_bad["verdict"] == "FAIL_CLI_ERROR"
+
+
+def test_inspect_onnx_contradictory_external_flags_rejected(tmp_path: Path) -> None:
+    p = tmp_path / "bad_ext.json"
+    p.write_text(json.dumps({
+        "file_sha256": VALID_SHA,
+        "nan_inf_weight_count": 0,
+        "tensor_issue_count": 0,
+        "has_external_data": False,
+        "external_data_present": True,
+        "external_data_missing": False,
+        "numeric_coverage": "COMPLETE",
+    }))
+    rc, kv, _ = _run_report("inspect-onnx", 0, p, tmp_path)
+    assert rc == 2 and kv["verdict"] == "FAIL_CLI_ERROR"
+
+
+def test_inspect_onnx_any_issue_verified_external_data_rc2(tmp_path: Path) -> None:
+    p = tmp_path / "ext_ver.json"
+    p.write_text(json.dumps({
+        "file_sha256": VALID_SHA,
+        "nan_inf_weight_count": 0,
+        "tensor_issue_count": 0,
+        "has_external_data": True,
+        "external_data_verified": True,
+        "external_data_missing": False,
+        "numeric_coverage": "COMPLETE",
+    }))
+    rc, kv, _ = _run_report("inspect-onnx", 2, p, tmp_path, fail_on="any-issue")
+    assert rc == 2
+    assert kv["verdict"] == "FAIL_EXTERNAL_DATA"
+    assert kv["outcome"] == "finding"
+
+
+def test_inspect_onnx_missing_and_verified_rejected(tmp_path: Path) -> None:
+    p = tmp_path / "mv.json"
+    p.write_text(json.dumps({
+        "file_sha256": VALID_SHA,
+        "nan_inf_weight_count": 0,
+        "tensor_issue_count": 0,
+        "has_external_data": True,
+        "external_data_verified": True,
+        "external_data_missing": True,
+        "numeric_coverage": "INCOMPLETE",
+    }))
+    rc, kv, _ = _run_report("inspect-onnx", 2, p, tmp_path, fail_on="any-issue")
+    assert rc == 2 and kv["verdict"] == "FAIL_CLI_ERROR"
+
+
+def test_inspect_onnx_any_issue_nan_rc0_rejected(tmp_path: Path) -> None:
+    p = tmp_path / "nan0_any.json"
+    p.write_text(json.dumps({
+        "file_sha256": VALID_SHA,
+        "nan_inf_weight_count": 1,
+        "tensor_issue_count": 0,
+        "has_external_data": False,
+        "external_data_missing": False,
+        "numeric_coverage": "COMPLETE",
+    }))
+    rc, kv, _ = _run_report("inspect-onnx", 0, p, tmp_path, fail_on="any-issue")
+    assert rc == 2 and kv["verdict"] == "FAIL_CLI_ERROR"
+
+
+def test_action_yml_embedded_onnx_sha_executes_cleanly(tmp_path: Path) -> None:
+    import hashlib
+    import yaml
+
+    action_yml = Path(__file__).resolve().parent.parent / "action.yml"
+    doc = yaml.safe_load(action_yml.read_text(encoding="utf-8"))
+    run_scripts = [s["run"] for s in doc["runs"]["steps"] if "run" in s]
+    target_script = next(s for s in run_scripts if 'onnx_sha="$(' in s)
+    start = target_script.index('onnx_sha="$(')
+    end = target_script.index('"$cand")"', start) + len('"$cand")"')
+    snippet = target_script[start:end] + '\nprintf "%s" "$onnx_sha"\n'
+
+    model = tmp_path / "m.onnx"
+    data = b"worldflux-test-onnx-bytes"
+    model.write_bytes(data)
+    expected = hashlib.sha256(data).hexdigest()
+    p_ok = subprocess.run(
+        ["bash", "-euo", "pipefail", "-c", snippet],
+        env={**os.environ, "cand": str(model)},
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert p_ok.stdout == expected
+
+    sym = tmp_path / "sym.onnx"
+    sym.symlink_to(model)
+    p_sym = subprocess.run(
+        ["bash", "-euo", "pipefail", "-c", snippet],
+        env={**os.environ, "cand": str(sym)},
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert p_sym.stdout == ""
+
+    p_miss = subprocess.run(
+        ["bash", "-euo", "pipefail", "-c", snippet],
+        env={**os.environ, "cand": str(tmp_path / "missing.onnx")},
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert p_miss.stdout == ""

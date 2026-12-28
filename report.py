@@ -68,8 +68,14 @@ def guidance(command: str, data: dict) -> str:
 
 
 def json_result(command: str, code: int, path: Path) -> tuple[dict[str, str], int]:
-    if code not in (0, 1) or (command == "inspect-onnx" and code):
+    if code not in (0, 1) and not (command == "inspect-onnx" and code == 2):
         raise ValueError("command did not finish")
+    if command == "inspect-onnx":
+        if code not in (0, 2):
+            raise ValueError("command did not finish")
+        onnx_fail_on = os.environ.get("WF_ONNX_FAIL_ON", "none")
+        if code == 2 and onnx_fail_on not in ("nan-weights", "any-issue"):
+            raise ValueError("unexpected rc=2 for inspect-onnx under active fail-on contract")
     data = json.loads(path.read_bytes())
     if not isinstance(data, dict):
         raise TypeError("expected a JSON object")
@@ -78,14 +84,56 @@ def json_result(command: str, code: int, path: Path) -> tuple[dict[str, str], in
     count = code
     verdict = "FAIL" if code else "PASS"
     if command == "inspect-onnx":
+        required_keys = (
+            "nan_inf_weight_count",
+            "tensor_issue_count",
+            "has_external_data",
+            "external_data_missing",
+            "numeric_coverage",
+        )
+        if any(k not in data for k in required_keys):
+            raise ValueError("incomplete ONNX receipt")
+        expected_sha = os.environ.get("WF_EXPECTED_FILE_SHA256", "").strip().lower()
+        if not re.fullmatch(r"[0-9a-f]{64}", expected_sha) or str(digest).lower() != expected_sha:
+            raise ValueError("ONNX receipt digest missing or does not match target file")
         invalid = data["nan_inf_weight_count"]
-        storage = data.get("tensor_issue_count", 0)
+        storage = data["tensor_issue_count"]
         if any(type(n) is not int or n < 0 for n in (invalid, storage)):
             raise ValueError("invalid ONNX issue counts")
-        external = data["external_data_missing"] or (
-            data["has_external_data"] and data.get("external_data_verified") is not True
-        )
+        has_ext = data["has_external_data"]
+        ext_miss = data["external_data_missing"]
+        if type(has_ext) is not bool or type(ext_miss) is not bool:
+            raise ValueError("invalid external data flags")
+        if "external_data_present" in data and (
+            type(data["external_data_present"]) is not bool or data["external_data_present"] != has_ext
+        ):
+            raise ValueError("contradictory external_data_present flag")
+        if ext_miss and not has_ext:
+            raise ValueError("external_data_missing without has_external_data")
+        if "external_data_verified" in data and type(data["external_data_verified"]) is not bool:
+            raise ValueError("invalid external_data_verified flag")
+        if data.get("external_data_verified") is True and not has_ext:
+            raise ValueError("external_data_verified without has_external_data")
+        if ext_miss and data.get("external_data_verified") is True:
+            raise ValueError("external_data_missing cannot be true with external_data_verified=true")
+        if onnx_fail_on not in ("none", "nan-weights", "any-issue"):
+            raise ValueError("unsupported WF_ONNX_FAIL_ON value")
+        if data["numeric_coverage"] not in ("COMPLETE", "INCOMPLETE"):
+            raise ValueError("invalid numeric_coverage value")
+        external = ext_miss or (has_ext and data.get("external_data_verified") is not True)
+        if (external or storage > 0) and data["numeric_coverage"] != "INCOMPLETE":
+            raise ValueError("inconsistent numeric_coverage for external/storage issue")
+        if not (external or storage > 0) and data["numeric_coverage"] != "COMPLETE":
+            raise ValueError("inconsistent numeric_coverage for clean external/storage state")
         count = invalid + int(external) + storage
+        if onnx_fail_on == "nan-weights":
+            expected_rc = 2 if (invalid > 0 or data["numeric_coverage"] != "COMPLETE") else 0
+            if code != expected_rc:
+                raise ValueError("exit code mismatch under nan-weights contract")
+        elif onnx_fail_on == "any-issue":
+            expected_rc = 2 if (invalid > 0 or has_ext or data["numeric_coverage"] != "COMPLETE") else 0
+            if code != expected_rc:
+                raise ValueError("exit code mismatch under any-issue contract")
         verdict = "INSPECTED"
         if invalid:
             verdict = "FAIL_NAN_WEIGHTS"
@@ -93,6 +141,9 @@ def json_result(command: str, code: int, path: Path) -> tuple[dict[str, str], in
             verdict = "FAIL_EXTERNAL_DATA"
         elif storage:
             verdict = "FAIL_TENSOR_STORAGE"
+        elif onnx_fail_on == "any-issue" and has_ext and code == 2:
+            count = 1
+            verdict = "FAIL_EXTERNAL_DATA"
         code = 2 if count else 0
     elif command == "sim-check":
         count = int(data["error_count"])
@@ -158,7 +209,7 @@ def evaluate(command: str, code: int, path: Path) -> tuple[dict[str, str], int]:
     result["outcome"] = "pass" if result["passed"] == "true" else "finding"
     if result["verdict"] == "REVIEW":
         result["outcome"] = "review"
-    if result["verdict"] in {"INSUFFICIENT_COVERAGE", "INCOMPARABLE"}:
+    if result["verdict"] in {"INSUFFICIENT_COVERAGE", "INCOMPARABLE", "PARTIAL_CLEAN_INCOMPLETE_COVERAGE"}:
         result["outcome"] = "incomplete"
     if os.environ.get("WF_FAIL_ON") == "none" and code:
         if command not in JSON_CHECKS and result["verdict"] not in ADVISORY_EXITS.get(
