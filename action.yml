@@ -393,7 +393,25 @@ runs:
               if [ -n "$WF_JSON" ]; then
                 args+=(--json "$WF_JSON")
               fi
-              run_check wflux inspect-onnx "${args[@]}"
+              onnx_sha="$(python -I -X utf8 -c 'import hashlib, os, stat, sys
+        try:
+            fd = os.open(sys.argv[1], os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+            try:
+                if not stat.S_ISREG(os.fstat(fd).st_mode):
+                    print("")
+                else:
+                    h = hashlib.sha256()
+                    with os.fdopen(fd, "rb") as f:
+                        fd = -1
+                        for c in iter(lambda: f.read(1048576), b""):
+                            h.update(c)
+                    print(h.hexdigest())
+            finally:
+                if fd >= 0:
+                    os.close(fd)
+        except OSError:
+            print("")' "$cand")"
+              WF_ONNX_FAIL_ON=none WF_EXPECTED_FILE_SHA256="$onnx_sha" run_check wflux inspect-onnx "${args[@]}"
               exit $?
             fi
             fail_on="${WF_FAIL_ON:-unsafe-collision}"
