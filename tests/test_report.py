@@ -456,33 +456,54 @@ def test_lineage_install(tmp_path):
 
 
 def test_lineage_physical_scratch(tmp_path):
+    """Exercise the complete public run-gate step with a deterministic CLI stub."""
     import yaml
 
     doc = yaml.safe_load((REPORT_PY.parent / "action.yml").read_text(encoding="utf-8"))
     step = next(s for s in doc["runs"]["steps"] if s.get("id") == "run-gate")
-    script = step["run"]
-    check = script[script.index("run_check() {"):].split("\n}", 1)[0] + "\n}"
+    values = {k: field["default"] for k, field in doc["inputs"].items()}
+    values.update({"mode": "lineage", "candidate": "lot", "lineage-evidence": "evidence",
+                   "lineage-sha256": VALID_SHA})
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("WF_", "GITHUB_"))}
+    for key, expression in step["env"].items():
+        name = expression.removeprefix("${{ inputs.").removesuffix(" }}")
+        env[key] = values[name]
+    env.update(GITHUB_ACTION_PATH=REPORT_PY.parent.as_posix(), GITHUB_OUTPUT="result")
     root = tmp_path / "physical space"
     scratch = root / "sub"
     scratch.mkdir(parents=True)
     alias = tmp_path / "alias"
-    alias.symlink_to(root, target_is_directory=True)
+    bash = "bash"
+    if sys.platform == "win32":
+        import _winapi
+        bash = str(Path(os.environ["ProgramFiles"]) / "Git/bin/bash.exe")
+        _winapi.CreateJunction(str(root), str(alias))
+    else:
+        alias.symlink_to(root, target_is_directory=True)
     stub = """
 wflux(){
-  test "$(dirname "$GITHUB_OUTPUT")" = "$EXPECTED" || return 2
+  echo "WFLUX_STUB_CALLED"
+  local expected
+  expected="$(CDPATH= cd -- "$EXPECTED" && pwd -P)" || return 99
+  test "$(dirname "$GITHUB_OUTPUT")" = "$expected" || return 99
   printf '%s\\n' passed=true failure_count=0 verdict=VERIFIED "lineage_sha256=$WF_PIN" "report_sha256=$WF_PIN" > "$GITHUB_OUTPUT"
 }
-run_check wflux lineage
 """
-    for directory, expected in [(alias / "sub", 0), (alias, 0), (alias / "missing", 2)]:
-        out = tmp_path / "result"
-        out.unlink(missing_ok=True)
-        env = dict(PATH=os.environ["PATH"], GITHUB_ACTION_PATH=str(REPORT_PY.parent),
-                   TMPDIR=str(directory), EXPECTED=str(directory.resolve()), WF_PIN=VALID_SHA,
-                   GITHUB_OUTPUT=str(out))
-        proc = subprocess.run(["bash", "-euo", "pipefail", "-c", check + stub], env=env,
-                              capture_output=True, text=True)
-        assert proc.returncode == expected, (proc.stdout, proc.stderr)
-        if not expected:
-            assert "verdict=VERIFIED" in out.read_text()
-        assert not list(root.rglob("worldflux.*"))
+    try:
+        (tmp_path / "run.sh").write_text(stub + step["run"], encoding="utf8", newline="\n")
+        for directory, expected in [(alias / "sub", 0), (alias, 0), (alias / "missing", 2)]:
+            out = tmp_path / "result"
+            out.unlink(missing_ok=True)
+            env.update(TMPDIR=directory.as_posix(), EXPECTED=directory.resolve().as_posix())
+            proc = subprocess.run([bash, "--noprofile", "--norc", "run.sh"],
+                                  cwd=tmp_path, env=env, capture_output=True, text=True)
+            assert proc.returncode == expected, (proc.stdout, proc.stderr)
+            assert ("WFLUX_STUB_CALLED" in proc.stdout) == (expected == 0)
+            fields = dict(line.split("=", 1) for line in out.read_text().splitlines())
+            assert fields["verdict"] == ("VERIFIED" if not expected else "FAIL_CLI_ERROR")
+            assert not list(root.rglob("worldflux.*"))
+    finally:
+        if sys.platform == "win32":
+            alias.rmdir()
+        else:
+            alias.unlink()
