@@ -276,7 +276,7 @@ runs:
         if [ "${WF_MODE:-}" = accept ]; then
           cli_requirement='worldflux-cli>=3.9.0,<4.0.0'
         fi
-        case "${WF_INSTALL_VIDEO-false}" in
+        case "${WF_INSTALL_VIDEO:-false}" in
           true|false) ;;
           *) echo "::error::install-video must be true or false"; exit 2 ;;
         esac
@@ -317,7 +317,7 @@ runs:
             exit 2
           fi
           if [ "${WF_INSTALL_VIDEO:-false}" = true ] && ! python -c "import av" >/dev/null 2>&1; then
-            echo "::error::offline video checks require PyAV (or pass wheelhouse-dir)"
+            echo "wflux error: offline video checks require PyAV (or pass wheelhouse-dir)." >&2
             exit 2
           fi
           if [ "$WF_INSTALL_PARQUET" = "true" ] && ! python -c "import pyarrow" >/dev/null 2>&1; then
@@ -432,6 +432,17 @@ runs:
         fi
         if [ -n "${WF_MANIFEST:-}${WF_REQUIREMENTS:-}${WF_PREVIOUS:-}" ] && [ "$WF_MODE" != accept ]; then
           echo "::error::delivery-manifest, requirements and previous-receipt require mode=accept"
+          exit 2
+        fi
+        if [ "${WF_MODE:-}" = verify-conversion ]; then
+          for arg in "${WF_BASELINE:-}" "${WF_CANDIDATE:-}" "${WF_CONVERSION:-}" "${WF_ACCEPTANCE:--}"; do
+            if [[ -z "$arg" || "$arg" =~ ^[[:space:]]+$ || "$arg" == *$'\n'* || "$arg" == *$'\r'* ]]; then
+              echo "::error::verify-conversion requires nonblank single-line paths for baseline, candidate, conversion-contract and any acceptance-receipt"
+              exit 2
+            fi
+          done
+        elif [ -n "${WF_CONVERSION:-}${WF_ACCEPTANCE:-}" ]; then
+          echo "::error::conversion-contract and acceptance-receipt require mode=verify-conversion"
           exit 2
         fi
         cand="$WF_CANDIDATE"
@@ -645,10 +656,6 @@ runs:
             ;;
 
           verify-conversion)
-            if [[ ! "$WF_BASELINE" =~ [^[:space:]] || ! "$WF_CANDIDATE" =~ [^[:space:]] || ! "$WF_CONVERSION" =~ [^[:space:]] || "$WF_ACCEPTANCE" =~ ^[[:space:]]+$ ]]; then
-              echo "::error::verify-conversion requires baseline, candidate and conversion-contract"
-              exit 2
-            fi
             if [[ "$WF_PROFILE" != "" && "$WF_PROFILE" != "iso15066" ]] || [ -n "$WF_LEGACY_POLICY$WF_POLICY_FILE$WF_POLICY_BASE$WF_POLICY_CAND$WF_INPUTS_PATH$perturb$WF_JUNIT$WF_SARIF$WF_CSV$WF_FIXES" ]; then
               echo "::error::unsupported option for verify-conversion"
               exit 2

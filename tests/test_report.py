@@ -395,10 +395,12 @@ python(){ echo "$@"; return "${PROBE:-0}"; }
         (dict(WF_INSTALL_VIDEO="yes"), 2), (dict(WF_INSTALL_VIDEO="true"), 0),
         (dict(WF_INSTALL_VIDEO="true", PROBE="1"), 2),
         (dict(WF_INSTALL_VIDEO="true", WF_OFFLINE="false"), 0),
+        (dict(WF_INSTALL_VIDEO="false", WF_OFFLINE="false"), 0),
+        (dict(WF_INSTALL_VIDEO="", WF_OFFLINE="false"), 0),
     ]:
         proc = subprocess.run(["bash", "-c", stub + script], env={**base, **options},
                               capture_output=True, text=True)
         assert proc.returncode == expected, (options, proc.stdout, proc.stderr)
         if options.get("WF_OFFLINE") == "false":
-            assert "av>=14,<20" in proc.stdout
+            assert ("av>=14,<20" in proc.stdout) == (options["WF_INSTALL_VIDEO"] == "true")
             assert "worldflux-cli>=3.10.0,<4.0.0" in proc.stdout
