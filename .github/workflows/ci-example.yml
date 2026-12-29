@@ -28,11 +28,11 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Install worldflux-cli 3.8.0 and run self-tests
+      - name: Install worldflux-cli 3.9.0 and run self-tests
         run: |
           uv venv --python 3.12 .venv
-          uv pip install --python .venv/bin/python worldflux-cli==3.8.0 pytest pyyaml
-          .venv/bin/wflux --version | grep -Fx 'wflux 3.8.0'
+          uv pip install --python .venv/bin/python worldflux-cli==3.9.0 pytest pyyaml
+          .venv/bin/wflux --version | grep -Fx 'wflux 3.9.0'
           .venv/bin/wflux --help > /dev/null
           .venv/bin/wflux diff --help > /dev/null
           .venv/bin/wflux mod-gate --help > /dev/null
@@ -127,3 +127,83 @@ jobs:
           else
             test -z "$BASE_STATUS$STATUS$DIGEST"
           fi
+
+  inspect-delivery:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Stage a numeric delivery and an independent inventory
+        shell: bash
+        run: |
+          python - <<'PY'
+          import hashlib, json
+          from pathlib import Path
+          root = Path("synthetic-lot")
+          root.mkdir()
+          data = b"".join((json.dumps({
+              "episode_index": 0, "frame_index": i, "timestamp": i / 30,
+              "action": [i / 90], "observation.state": [i / 90]
+          }) + "\n").encode() for i in range(40))
+          (root / "sample.jsonl").write_bytes(data)
+          Path("manifest.json").write_text(json.dumps({
+              "schemaVersion": "wf-delivery-manifest-v1", "delivery_id": "arm-017",
+              "files": {"sample.jsonl": {"bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()}}
+          }))
+          Path("buyer.json").write_text(json.dumps({
+              "schemaVersion": "wf-delivery-requirements-v1", "delivery_id": "arm-017",
+              "kind": "trajectory", "min_episodes": 1, "min_frames": 40, "action_dim": 1, "state_dim": 1
+          }))
+          PY
+      - name: Verify delivered files and numeric trajectories
+        id: acceptance
+        uses: ./
+        with:
+          mode: accept
+          inputs-path: synthetic-lot
+          delivery-manifest: manifest.json
+          requirements: buyer.json
+          install-zstd: 'false'
+          json-path: accepted.json
+          report-path: accepted.html
+      - name: Check evidence and simulate an unannounced replacement
+        env:
+          VERDICT: ${{ steps.acceptance.outputs.verdict }}
+          RECEIPT_SHA: ${{ steps.acceptance.outputs.report_sha256 }}
+        run: |
+          test "$VERDICT" = ACCEPT
+          test -s accepted.html
+          python - <<'PY'
+          import hashlib, json, os
+          from pathlib import Path
+          doc = json.loads(Path('accepted.json').read_bytes())
+          assert doc.pop("report_sha256") == os.environ["RECEIPT_SHA"]
+          assert hashlib.sha256(json.dumps(doc, sort_keys=True, separators=(",", ":")).encode()).hexdigest() == os.environ["RECEIPT_SHA"]
+          PY
+          echo '{}' >> synthetic-lot/sample.jsonl
+      - id: changed
+        uses: ./
+        with:
+          mode: accept
+          inputs-path: synthetic-lot
+          delivery-manifest: manifest.json
+          requirements: buyer.json
+          previous-receipt: accepted.json
+          fail-on: none
+          install-zstd: 'false'
+          json-path: rejected.json
+      - name: Ensure advisory findings retain the rejection and receipt delta
+        env:
+          VERDICT: ${{ steps.changed.outputs.verdict }}
+          PASSED: ${{ steps.changed.outputs.passed }}
+          EXIT_CODE: ${{ steps.changed.outputs.exit_code }}
+        run: |
+          test "$VERDICT" = REJECT
+          test "$PASSED" = false
+          test "$EXIT_CODE" = 1
+          python -c 'import json; assert json.load(open("rejected.json"))["redelivery"]["changed"] == ["sample.jsonl"]'

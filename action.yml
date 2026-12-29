@@ -6,9 +6,21 @@ branding:
   color: 'gray-dark'
 inputs:
   mode:
-    description: 'Gate mode (`audit`, `diff`, `batch`, `gate`, `mod-gate`, `onnx-budget`, `curate`, `chunk-audit`, or `sim-check`)'
+    description: 'Gate mode (`audit`, `accept`, `diff`, `batch`, `gate`, `mod-gate`, `onnx-budget`, `curate`, `chunk-audit`, or `sim-check`)'
     required: false
     default: 'audit'
+  delivery-manifest:
+    description: 'Supplier manifest file for accept (outside inputs-path)'
+    required: false
+    default: ''
+  requirements:
+    description: 'Trusted buyer requirements file for accept (outside inputs-path)'
+    required: false
+    default: ''
+  previous-receipt:
+    description: 'Optional earlier acceptance JSON for the same lot and requirements'
+    required: false
+    default: ''
   input-contract:
     description: 'Local MCAP input contract for both sides of diff. Sets default fail-on to regression-or-incomparable.'
     required: false
@@ -22,7 +34,7 @@ inputs:
     required: false
     default: ''
   inputs-path:
-    description: 'Directory or path for `batch` fleet sweep mode'
+    description: 'Directory for accept or path for batch fleet sweep'
     required: false
     default: ''
   policy:
@@ -244,6 +256,9 @@ runs:
           fi
           cli_requirement='worldflux-cli>=3.8.0,<4.0.0'
         fi
+        if [ "${WF_MODE:-}" = accept ]; then
+          cli_requirement='worldflux-cli>=3.9.0,<4.0.0'
+        fi
         if [ -n "$WF_WHEELHOUSE_DIR" ]; then
           if [ ! -d "$WF_WHEELHOUSE_DIR" ]; then
             echo "wflux error: wheelhouse-dir does not exist or is not a directory: $WF_WHEELHOUSE_DIR" >&2
@@ -305,6 +320,11 @@ runs:
           exit 2
         fi
 
+        if [ "${WF_MODE:-}" = accept ] && [[ ! "$actual" =~ ^wflux[[:space:]]3[.](9|[1-9][0-9]+)[.] ]]; then
+          echo "::error::accept requires worldflux-cli >=3.9.0,<4.0.0"
+          exit 2
+        fi
+
     - name: Run WorldFlux Safety Gate
       id: run-gate
       shell: bash
@@ -314,6 +334,9 @@ runs:
         WF_BASELINE: ${{ inputs.baseline }}
         WF_CANDIDATE: ${{ inputs.candidate }}
         WF_INPUTS_PATH: ${{ inputs.inputs-path }}
+        WF_MANIFEST: ${{ inputs.delivery-manifest }}
+        WF_REQUIREMENTS: ${{ inputs.requirements }}
+        WF_PREVIOUS: ${{ inputs.previous-receipt }}
         WF_LEGACY_POLICY: ${{ inputs.policy }}
         WF_PROFILE: ${{ inputs.profile }}
         WF_POLICY_FILE: ${{ inputs.policy-file }}
@@ -358,6 +381,10 @@ runs:
         trap preflight_error EXIT
         if [ -n "${WF_INPUT_CONTRACT:-}" ] && [ "$WF_MODE" != diff ]; then
           echo "::error::input-contract requires mode=diff"
+          exit 2
+        fi
+        if [ -n "${WF_MANIFEST:-}${WF_REQUIREMENTS:-}${WF_PREVIOUS:-}" ] && [ "$WF_MODE" != accept ]; then
+          echo "::error::delivery-manifest, requirements and previous-receipt require mode=accept"
           exit 2
         fi
         cand="$WF_CANDIDATE"
@@ -570,6 +597,28 @@ runs:
             run_check wflux check-onnx-budget "${args[@]}"
             ;;
 
+          accept)
+            if [[ "$WF_PROFILE" != "" && "$WF_PROFILE" != "iso15066" ]] || [ -n "$WF_LEGACY_POLICY$WF_POLICY_FILE$WF_POLICY_BASE$WF_POLICY_CAND$WF_CANDIDATE$WF_BASELINE$perturb$WF_JUNIT$WF_SARIF$WF_CSV$WF_FIXES" ]; then
+              echo "::error::accept only supports delivery-specific inputs, json-path, report-path and fail-on"
+              exit 2
+            fi
+            if [ -z "$WF_INPUTS_PATH" ] || [ -z "$WF_MANIFEST" ] || [ -z "$WF_REQUIREMENTS" ]; then
+              echo "::error::accept requires inputs-path, delivery-manifest and requirements"
+              exit 2
+            fi
+            if [ -n "$WF_FAIL_ON" ] && [ "$WF_FAIL_ON" != none ] && [ "$WF_FAIL_ON" != not-accepted ]; then
+              echo "::error::accept fail-on must be not-accepted or none"
+              exit 2
+            fi
+            target="$WF_INPUTS_PATH"
+            if [[ "$target" == -* ]]; then target="./$target"; fi
+            args=("$target" "--manifest=$WF_MANIFEST" "--requirements=$WF_REQUIREMENTS" --format summary)
+            if [ -n "$WF_PREVIOUS" ]; then args+=("--previous=$WF_PREVIOUS"); fi
+            if [ -n "$WF_JSON" ]; then args+=("--json=$WF_JSON"); fi
+            if [ -n "$WF_REPORT" ]; then args+=("--report=$WF_REPORT"); fi
+            add_gh_summary_flag
+            run_check wflux accept "${args[@]}"
+            ;;
           curate)
             target="${WF_INPUTS_PATH:-$cand}"
             if [ -z "$target" ]; then

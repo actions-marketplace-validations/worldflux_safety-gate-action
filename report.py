@@ -29,9 +29,11 @@ JSON_CHECKS = {
     "sim-check": "sim_check_sha256",
     "inspect-onnx": "file_sha256",
 }
-# These two commands have no --fail-on switch and return 2 for both
-# findings and execution faults. Require a matching verdict from this run.
+# Commands without --fail-on need a matching current verdict to allow advisory exits.
 ADVISORY_EXITS = {
+    ("accept", 1): {"REJECT"},
+    ("accept", 3): {"INCOMPLETE"},
+    ("accept", 4): {"REVIEW"},
     ("gate", 2): {"RELEASE_BLOCKED", "INSUFFICIENT_COVERAGE"},
     ("mod-gate", 1): {"MOC_REVIEW_REQUIRED_R1508"},
     ("mod-gate", 2): {"SUBSTANTIAL_MODIFICATION_CE_TRIGGER"},
@@ -207,6 +209,12 @@ def evaluate(command: str, code: int, path: Path) -> tuple[dict[str, str], int]:
         or not re.fullmatch(r"[0-9a-f]{64}", result["report_sha256"])
     ):
         raise ValueError("invalid or missing result fields")
+    if command == "accept":
+        expected = {"ACCEPT": 0, "REJECT": 1, "INCOMPLETE": 3, "REVIEW": 4}
+        if (expected.get(result["verdict"]) != code
+                or (result["passed"] == "true") != (code == 0)
+                or (int(result["failure_count"]) == 0) != (code == 0)):
+            raise ValueError("inconsistent delivery receipt")
     if command == "diff" and os.environ.get("WF_INPUT_CONTRACT"):
         statuses = {result["baseline_input_status"], result["candidate_input_status"]}
         if not statuses <= {"PASS", "FAIL", "INDETERMINATE"} or not re.fullmatch(
@@ -223,6 +231,8 @@ def evaluate(command: str, code: int, path: Path) -> tuple[dict[str, str], int]:
     if result["verdict"] == "REVIEW":
         result["outcome"] = "review"
     if result["verdict"] in {"INSUFFICIENT_COVERAGE", "INCOMPARABLE", "PARTIAL_CLEAN_INCOMPLETE_COVERAGE"}:
+        result["outcome"] = "incomplete"
+    if command == "accept" and result["verdict"] == "INCOMPLETE":
         result["outcome"] = "incomplete"
     if os.environ.get("WF_FAIL_ON") == "none" and code:
         if command not in JSON_CHECKS and result["verdict"] not in ADVISORY_EXITS.get(

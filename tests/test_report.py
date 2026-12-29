@@ -327,3 +327,20 @@ def test_contract_install_preflight(tmp_path):
         assert proc.returncode == expected, (proc.stdout, proc.stderr)
         if offline == "false":
             assert "worldflux-cli>=3.8.0,<4.0.0" in proc.stdout
+
+
+def test_delivery_verdict_requires_consistent_evidence(tmp_path, monkeypatch):
+    receipt = tmp_path / "output"
+    monkeypatch.setenv("WF_FAIL_ON", "none")
+    for code, verdict, outcome in [(0, "ACCEPT", "pass"), (1, "REJECT", "finding"),
+                                    (3, "INCOMPLETE", "incomplete"), (4, "REVIEW", "review")]:
+        passed = "false" if code else "true"
+        receipt.write_text(
+            f"passed={passed}\nfailure_count={int(code != 0)}\nverdict={verdict}\nreport_sha256={VALID_SHA}\n",
+            encoding="utf-8",
+        )
+        rc, result, _ = _run_report("accept", code, receipt, tmp_path)
+        assert rc == 0 and result["outcome"] == outcome and result["passed"] == passed
+        assert result["exit_code"] == str(code)
+        rc, result, _ = _run_report("accept", 2, receipt, tmp_path)
+        assert rc != 0 and result["outcome"] == "error" and result["report_sha256"] == ""
