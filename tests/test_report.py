@@ -453,3 +453,36 @@ def test_lineage_install(tmp_path):
                 "WF_PIN": "trusted lowercase",
             }.get(next(iter(case)), "stable WorldFlux" if case.get("BINARY") == "4.0.0" else ">=3.11.0")
             assert message in proc.stdout + proc.stderr
+
+
+def test_lineage_physical_scratch(tmp_path):
+    import yaml
+
+    doc = yaml.safe_load((REPORT_PY.parent / "action.yml").read_text(encoding="utf-8"))
+    step = next(s for s in doc["runs"]["steps"] if s.get("id") == "run-gate")
+    script = step["run"]
+    check = script[script.index("run_check() {"):].split("\n}", 1)[0] + "\n}"
+    root = tmp_path / "physical space"
+    scratch = root / "sub"
+    scratch.mkdir(parents=True)
+    alias = tmp_path / "alias"
+    alias.symlink_to(root, target_is_directory=True)
+    stub = """
+wflux(){
+  test "$(dirname "$GITHUB_OUTPUT")" = "$EXPECTED" || return 2
+  printf '%s\\n' passed=true failure_count=0 verdict=VERIFIED "lineage_sha256=$WF_PIN" "report_sha256=$WF_PIN" > "$GITHUB_OUTPUT"
+}
+run_check wflux lineage
+"""
+    for directory, expected in [(alias / "sub", 0), (alias, 0), (alias / "missing", 2)]:
+        out = tmp_path / "result"
+        out.unlink(missing_ok=True)
+        env = dict(PATH=os.environ["PATH"], GITHUB_ACTION_PATH=str(REPORT_PY.parent),
+                   TMPDIR=str(directory), EXPECTED=str(directory.resolve()), WF_PIN=VALID_SHA,
+                   GITHUB_OUTPUT=str(out))
+        proc = subprocess.run(["bash", "-euo", "pipefail", "-c", check + stub], env=env,
+                              capture_output=True, text=True)
+        assert proc.returncode == expected, (proc.stdout, proc.stderr)
+        if not expected:
+            assert "verdict=VERIFIED" in out.read_text()
+        assert not list(root.rglob("worldflux.*"))
