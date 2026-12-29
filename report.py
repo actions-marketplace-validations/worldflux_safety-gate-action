@@ -31,6 +31,8 @@ JSON_CHECKS = {
 }
 # Commands without --fail-on need a matching current verdict to allow advisory exits.
 ADVISORY_EXITS = {
+    ("verify-conversion", 1): {"MISMATCH"},
+    ("verify-conversion", 3): {"INCOMPLETE"},
     ("accept", 1): {"REJECT"},
     ("accept", 3): {"INCOMPLETE"},
     ("accept", 4): {"REVIEW"},
@@ -209,12 +211,13 @@ def evaluate(command: str, code: int, path: Path) -> tuple[dict[str, str], int]:
         or not re.fullmatch(r"[0-9a-f]{64}", result["report_sha256"])
     ):
         raise ValueError("invalid or missing result fields")
-    if command == "accept":
-        expected = {"ACCEPT": 0, "REJECT": 1, "INCOMPLETE": 3, "REVIEW": 4}
+    if command in ("accept", "verify-conversion"):
+        expected = ({"ACCEPT": 0, "REJECT": 1, "INCOMPLETE": 3, "REVIEW": 4}
+                    if command == "accept" else {"MATCH": 0, "MISMATCH": 1, "INCOMPLETE": 3})
         if (expected.get(result["verdict"]) != code
                 or (result["passed"] == "true") != (code == 0)
                 or (int(result["failure_count"]) == 0) != (code == 0)):
-            raise ValueError("inconsistent delivery receipt")
+            raise ValueError("inconsistent " + command + " receipt")
     if command == "diff" and os.environ.get("WF_INPUT_CONTRACT"):
         statuses = {result["baseline_input_status"], result["candidate_input_status"]}
         if not statuses <= {"PASS", "FAIL", "INDETERMINATE"} or not re.fullmatch(
@@ -232,7 +235,7 @@ def evaluate(command: str, code: int, path: Path) -> tuple[dict[str, str], int]:
         result["outcome"] = "review"
     if result["verdict"] in {"INSUFFICIENT_COVERAGE", "INCOMPARABLE", "PARTIAL_CLEAN_INCOMPLETE_COVERAGE"}:
         result["outcome"] = "incomplete"
-    if command == "accept" and result["verdict"] == "INCOMPLETE":
+    if command in ("accept", "verify-conversion") and result["verdict"] == "INCOMPLETE":
         result["outcome"] = "incomplete"
     if os.environ.get("WF_FAIL_ON") == "none" and code:
         if command not in JSON_CHECKS and result["verdict"] not in ADVISORY_EXITS.get(

@@ -6,9 +6,21 @@ branding:
   color: 'gray-dark'
 inputs:
   mode:
-    description: 'Gate mode (`audit`, `accept`, `diff`, `batch`, `gate`, `mod-gate`, `onnx-budget`, `curate`, `chunk-audit`, or `sim-check`)'
+    description: 'Gate mode (`audit`, `accept`, `verify-conversion`, `diff`, `batch`, `gate`, `mod-gate`, `onnx-budget`, `curate`, `chunk-audit`, or `sim-check`)'
     required: false
     default: 'audit'
+  conversion-contract:
+    description: 'Reviewed conversion contract for verify-conversion (baseline=source, candidate=target)'
+    required: false
+    default: ''
+  acceptance-receipt:
+    description: 'Optional target ACCEPT receipt to bind to the conversion'
+    required: false
+    default: ''
+  install-video:
+    description: 'Install PyAV for mapped MP4 conversion checks'
+    required: false
+    default: 'false'
   delivery-manifest:
     description: 'Supplier manifest file for accept (outside inputs-path)'
     required: false
@@ -239,6 +251,9 @@ runs:
         WF_INSTALL_ZSTD: ${{ inputs.install-zstd }}
         WF_INSTALL_LZ4: ${{ inputs.install-lz4 }}
         WF_INSTALL_PARQUET: ${{ inputs.install-parquet }}
+        WF_INSTALL_VIDEO: ${{ inputs.install-video }}
+        WF_CONVERSION: ${{ inputs.conversion-contract }}
+        WF_ACCEPTANCE: ${{ inputs.acceptance-receipt }}
         WF_WHEELHOUSE_DIR: ${{ inputs.wheelhouse-dir }}
         WF_OFFLINE: ${{ inputs.offline }}
       run: |
@@ -258,6 +273,16 @@ runs:
         fi
         if [ "${WF_MODE:-}" = accept ]; then
           cli_requirement='worldflux-cli>=3.9.0,<4.0.0'
+        fi
+        if [ "${WF_MODE:-}" = verify-conversion ]; then
+          if [[ -z "${WF_CONVERSION:-}" || "$WF_CONVERSION" =~ ^[[:space:]]+$ ]]; then
+            echo "::error::verify-conversion requires conversion-contract"
+            exit 2
+          fi
+          cli_requirement='worldflux-cli>=3.10.0,<4.0.0'
+        elif [ -n "${WF_CONVERSION:-}${WF_ACCEPTANCE:-}" ]; then
+          echo "::error::conversion-contract and acceptance-receipt require mode=verify-conversion"
+          exit 2
         fi
         if [ -n "$WF_WHEELHOUSE_DIR" ]; then
           if [ ! -d "$WF_WHEELHOUSE_DIR" ]; then
@@ -283,6 +308,10 @@ runs:
             echo "wflux error: offline mode requires pre-installed lz4 (or pass wheelhouse-dir)." >&2
             exit 2
           fi
+          if [ "${WF_INSTALL_VIDEO:-false}" = true ] && ! python -c "import av" >/dev/null 2>&1; then
+            echo "::error::offline video checks require PyAV"
+            exit 2
+          fi
           if [ "$WF_INSTALL_PARQUET" = "true" ] && ! python -c "import pyarrow" >/dev/null 2>&1; then
             echo "wflux error: offline mode requires pre-installed pyarrow (or pass wheelhouse-dir)." >&2
             exit 2
@@ -305,6 +334,9 @@ runs:
           if [ "$WF_INSTALL_LZ4" = "true" ]; then
             python -m pip install "${pip_flags[@]}" 'lz4>=4.0,<5.0'
           fi
+          if [ "${WF_INSTALL_VIDEO:-false}" = true ]; then
+            python -m pip install "${pip_flags[@]}" 'av>=14'
+          fi
           if [ "$WF_INSTALL_PARQUET" = "true" ]; then
             python -m pip install "${pip_flags[@]}" 'pyarrow>=15.0,<25.0'
           fi
@@ -325,6 +357,11 @@ runs:
           exit 2
         fi
 
+        if [ "${WF_MODE:-}" = verify-conversion ] && [[ ! "$actual" =~ ^wflux[[:space:]]3[.][1-9][0-9]+[.] ]]; then
+          echo "::error::verify-conversion requires worldflux-cli >=3.10.0,<4.0.0"
+          exit 2
+        fi
+
     - name: Run WorldFlux Safety Gate
       id: run-gate
       shell: bash
@@ -337,6 +374,8 @@ runs:
         WF_MANIFEST: ${{ inputs.delivery-manifest }}
         WF_REQUIREMENTS: ${{ inputs.requirements }}
         WF_PREVIOUS: ${{ inputs.previous-receipt }}
+        WF_CONVERSION: ${{ inputs.conversion-contract }}
+        WF_ACCEPTANCE: ${{ inputs.acceptance-receipt }}
         WF_LEGACY_POLICY: ${{ inputs.policy }}
         WF_PROFILE: ${{ inputs.profile }}
         WF_POLICY_FILE: ${{ inputs.policy-file }}
@@ -597,6 +636,26 @@ runs:
             run_check wflux check-onnx-budget "${args[@]}"
             ;;
 
+          verify-conversion)
+            if [ -z "$WF_BASELINE" ] || [ -z "$WF_CANDIDATE" ] || [ -z "$WF_CONVERSION" ]; then
+              echo "::error::verify-conversion requires baseline, candidate and conversion-contract"
+              exit 2
+            fi
+            if [[ "$WF_PROFILE" != "" && "$WF_PROFILE" != "iso15066" ]] || [ -n "$WF_LEGACY_POLICY$WF_POLICY_FILE$WF_INPUTS_PATH$perturb$WF_JUNIT$WF_SARIF$WF_CSV$WF_FIXES" ]; then
+              echo "::error::unsupported option for verify-conversion"
+              exit 2
+            fi
+            if [ -n "$WF_FAIL_ON" ] && [ "$WF_FAIL_ON" != none ] && [ "$WF_FAIL_ON" != not-matched ]; then
+              echo "::error::verify-conversion fail-on must be not-matched or none"
+              exit 2
+            fi
+            args=("$baseline_arg" "$cand" "--contract=$WF_CONVERSION" --format summary)
+            if [ -n "$WF_ACCEPTANCE" ]; then args+=("--acceptance=$WF_ACCEPTANCE"); fi
+            if [ -n "$WF_JSON" ]; then args+=("--json=$WF_JSON"); fi
+            if [ -n "$WF_REPORT" ]; then args+=("--report=$WF_REPORT"); fi
+            add_gh_summary_flag
+            run_check wflux verify-conversion "${args[@]}"
+            ;;
           accept)
             if [[ "$WF_PROFILE" != "" && "$WF_PROFILE" != "iso15066" ]] || [ -n "$WF_LEGACY_POLICY$WF_POLICY_FILE$WF_POLICY_BASE$WF_POLICY_CAND$WF_CANDIDATE$WF_BASELINE$perturb$WF_JUNIT$WF_SARIF$WF_CSV$WF_FIXES" ]; then
               echo "::error::accept only supports delivery-specific inputs, json-path, report-path and fail-on"

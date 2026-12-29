@@ -28,11 +28,11 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Install worldflux-cli 3.9.0 and run self-tests
+      - name: Install worldflux-cli 3.10.0 and run self-tests
         run: |
           uv venv --python 3.12 .venv
-          uv pip install --python .venv/bin/python worldflux-cli==3.9.0 pytest pyyaml
-          .venv/bin/wflux --version | grep -Fx 'wflux 3.9.0'
+          uv pip install --python .venv/bin/python worldflux-cli==3.10.0 pytest pyyaml
+          .venv/bin/wflux --version | grep -Fx 'wflux 3.10.0'
           .venv/bin/wflux --help > /dev/null
           .venv/bin/wflux diff --help > /dev/null
           .venv/bin/wflux mod-gate --help > /dev/null
@@ -171,6 +171,72 @@ jobs:
           install-zstd: 'false'
           json-path: accepted.json
           report-path: accepted.html
+      - name: Bind conversion checks to the accepted target
+        run: |
+          cp -r synthetic-lot original
+          cat > conversion.json <<'JSON'
+          {"schemaVersion":"wf-conversion-v1","delivery_id":"arm-017","clock":"absolute","time_atol_ns":0,"action_atol":0,"state_atol":0}
+          JSON
+      - id: converted
+        uses: ./
+        with:
+          mode: verify-conversion
+          baseline: original
+          candidate: synthetic-lot
+          conversion-contract: conversion.json
+          acceptance-receipt: accepted.json
+          install-zstd: 'false'
+          json-path: conversion-result.json
+          report-path: conversion-result.html
+      - name: Verify target identity and conversion outcome
+        env:
+          CONVERSION: ${{ steps.converted.outputs.verdict }}
+          ACCEPTED_SHA: ${{ steps.acceptance.outputs.report_sha256 }}
+        run: |
+          test "$CONVERSION" = MATCH
+          test -s conversion-result.html
+          python - <<'PY'
+          import json, os
+          from pathlib import Path
+          receipt = json.loads(Path("conversion-result.json").read_bytes())
+          assert receipt["summary"]["matched_keys"] == 40
+          assert receipt["target_acceptance_sha256"] == os.environ["ACCEPTED_SHA"]
+          PY
+      - name: Change a single source action while keeping the accepted target
+        run: |
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          path = Path("original/sample.jsonl")
+          rows = path.read_text().splitlines()
+          rows[9] = json.dumps({**json.loads(rows[9]), "action": [1]})
+          path.write_text("\n".join(rows)+"\n")
+          PY
+      - id: changed
+        uses: ./
+        with:
+          mode: verify-conversion
+          baseline: original
+          candidate: synthetic-lot
+          conversion-contract: conversion.json
+          acceptance-receipt: accepted.json
+          install-zstd: 'false'
+          fail-on: none
+          json-path: drift.json
+      - name: Verify advisory findings remain visible
+        env:
+          RESULT: ${{ steps.changed.outputs.verdict }}
+          PASSED: ${{ steps.changed.outputs.passed }}
+        run: |
+          test "$RESULT" = MISMATCH
+          test "$PASSED" = false
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          receipt = json.loads(Path("drift.json").read_bytes())
+          assert receipt["counts"] == {"ACTION_DRIFT": 1}
+          assert receipt["findings"][0]["frame"] == 9
+          PY
       - name: Check evidence and simulate an unannounced replacement
         env:
           VERDICT: ${{ steps.acceptance.outputs.verdict }}

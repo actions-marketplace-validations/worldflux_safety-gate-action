@@ -344,3 +344,40 @@ def test_delivery_verdict_requires_consistent_evidence(tmp_path, monkeypatch):
         assert result["exit_code"] == str(code)
         rc, result, _ = _run_report("accept", 2, receipt, tmp_path)
         assert rc != 0 and result["outcome"] == "error" and result["report_sha256"] == ""
+
+
+def test_conversion_verdict_requires_consistent_evidence(tmp_path, monkeypatch):
+    receipt = tmp_path / "output"
+    monkeypatch.setenv("WF_FAIL_ON", "none")
+    for code, verdict, outcome in [(0, "MATCH", "pass"), (1, "MISMATCH", "finding"),
+                                    (3, "INCOMPLETE", "incomplete")]:
+        passed = "false" if code else "true"
+        receipt.write_text(
+            f"passed={passed}\nfailure_count={int(code != 0)}\nverdict={verdict}\nreport_sha256={VALID_SHA}\n",
+            encoding="utf-8",
+        )
+        rc, result, _ = _run_report("verify-conversion", code, receipt, tmp_path)
+        assert rc == 0 and result["outcome"] == outcome and result["passed"] == passed
+        assert result["exit_code"] == str(code)
+        rc, result, _ = _run_report("verify-conversion", 2, receipt, tmp_path)
+        assert rc != 0 and result["outcome"] == "error" and result["report_sha256"] == ""
+        rc, result, _ = _run_report("verify-conversion", (code + 1) % 4, receipt, tmp_path)
+        assert rc != 0 and result["outcome"] == "error"
+
+
+def test_conversion_install_preflight(tmp_path):
+    import yaml
+
+    doc = yaml.safe_load((REPORT_PY.parent / "action.yml").read_text(encoding="utf-8"))
+    script = doc["runs"]["steps"][1]["run"]
+    for binary, contract, expected in [
+        ("3.9.0", "rules.json", 2), ("3.10.0", "rules.json", 0),
+        ("3.10.0", " ", 2), ("4.0.0", "rules.json", 2),
+    ]:
+        env = dict(os.environ, WF_MODE="verify-conversion", WF_CONVERSION=contract,
+                   WF_INPUT_CONTRACT="", WF_OFFLINE="true", WF_WHEELHOUSE_DIR="",
+                   WF_INSTALL_ZSTD="false", WF_INSTALL_LZ4="false", WF_INSTALL_PARQUET="false",
+                   WF_ACTION_PATH=str(tmp_path), BINARY=binary)
+        proc = subprocess.run(["bash", "-c", 'wflux(){ echo "wflux $BINARY"; }\n'+script],
+                              env=env, capture_output=True, text=True)
+        assert proc.returncode == expected, (proc.stdout, proc.stderr)
