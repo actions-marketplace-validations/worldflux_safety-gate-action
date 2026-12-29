@@ -254,6 +254,8 @@ runs:
         WF_INSTALL_VIDEO: ${{ inputs.install-video }}
         WF_CONVERSION: ${{ inputs.conversion-contract }}
         WF_ACCEPTANCE: ${{ inputs.acceptance-receipt }}
+        WF_BASELINE: ${{ inputs.baseline }}
+        WF_CANDIDATE: ${{ inputs.candidate }}
         WF_WHEELHOUSE_DIR: ${{ inputs.wheelhouse-dir }}
         WF_OFFLINE: ${{ inputs.offline }}
       run: |
@@ -274,11 +276,17 @@ runs:
         if [ "${WF_MODE:-}" = accept ]; then
           cli_requirement='worldflux-cli>=3.9.0,<4.0.0'
         fi
+        case "${WF_INSTALL_VIDEO-false}" in
+          true|false) ;;
+          *) echo "::error::install-video must be true or false"; exit 2 ;;
+        esac
         if [ "${WF_MODE:-}" = verify-conversion ]; then
-          if [[ -z "${WF_CONVERSION:-}" || "$WF_CONVERSION" =~ ^[[:space:]]+$ ]]; then
-            echo "::error::verify-conversion requires conversion-contract"
-            exit 2
-          fi
+          for arg in "${WF_BASELINE:-}" "${WF_CANDIDATE:-}" "${WF_CONVERSION:-}" "${WF_ACCEPTANCE:--}"; do
+            if [[ -z "$arg" || "$arg" =~ ^[[:space:]]+$ || "$arg" == *$'\n'* || "$arg" == *$'\r'* ]]; then
+              echo "::error::verify-conversion requires nonblank single-line paths for baseline, candidate, conversion-contract and any acceptance-receipt"
+              exit 2
+            fi
+          done
           cli_requirement='worldflux-cli>=3.10.0,<4.0.0'
         elif [ -n "${WF_CONVERSION:-}${WF_ACCEPTANCE:-}" ]; then
           echo "::error::conversion-contract and acceptance-receipt require mode=verify-conversion"
@@ -309,7 +317,7 @@ runs:
             exit 2
           fi
           if [ "${WF_INSTALL_VIDEO:-false}" = true ] && ! python -c "import av" >/dev/null 2>&1; then
-            echo "::error::offline video checks require PyAV"
+            echo "::error::offline video checks require PyAV (or pass wheelhouse-dir)"
             exit 2
           fi
           if [ "$WF_INSTALL_PARQUET" = "true" ] && ! python -c "import pyarrow" >/dev/null 2>&1; then
@@ -335,7 +343,7 @@ runs:
             python -m pip install "${pip_flags[@]}" 'lz4>=4.0,<5.0'
           fi
           if [ "${WF_INSTALL_VIDEO:-false}" = true ]; then
-            python -m pip install "${pip_flags[@]}" 'av>=14'
+            python -m pip install "${pip_flags[@]}" 'av>=14,<20'
           fi
           if [ "$WF_INSTALL_PARQUET" = "true" ]; then
             python -m pip install "${pip_flags[@]}" 'pyarrow>=15.0,<25.0'
@@ -637,11 +645,11 @@ runs:
             ;;
 
           verify-conversion)
-            if [ -z "$WF_BASELINE" ] || [ -z "$WF_CANDIDATE" ] || [ -z "$WF_CONVERSION" ]; then
+            if [[ ! "$WF_BASELINE" =~ [^[:space:]] || ! "$WF_CANDIDATE" =~ [^[:space:]] || ! "$WF_CONVERSION" =~ [^[:space:]] || "$WF_ACCEPTANCE" =~ ^[[:space:]]+$ ]]; then
               echo "::error::verify-conversion requires baseline, candidate and conversion-contract"
               exit 2
             fi
-            if [[ "$WF_PROFILE" != "" && "$WF_PROFILE" != "iso15066" ]] || [ -n "$WF_LEGACY_POLICY$WF_POLICY_FILE$WF_INPUTS_PATH$perturb$WF_JUNIT$WF_SARIF$WF_CSV$WF_FIXES" ]; then
+            if [[ "$WF_PROFILE" != "" && "$WF_PROFILE" != "iso15066" ]] || [ -n "$WF_LEGACY_POLICY$WF_POLICY_FILE$WF_POLICY_BASE$WF_POLICY_CAND$WF_INPUTS_PATH$perturb$WF_JUNIT$WF_SARIF$WF_CSV$WF_FIXES" ]; then
               echo "::error::unsupported option for verify-conversion"
               exit 2
             fi

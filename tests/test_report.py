@@ -361,23 +361,44 @@ def test_conversion_verdict_requires_consistent_evidence(tmp_path, monkeypatch):
         assert result["exit_code"] == str(code)
         rc, result, _ = _run_report("verify-conversion", 2, receipt, tmp_path)
         assert rc != 0 and result["outcome"] == "error" and result["report_sha256"] == ""
-        rc, result, _ = _run_report("verify-conversion", (code + 1) % 4, receipt, tmp_path)
-        assert rc != 0 and result["outcome"] == "error"
+        valid = receipt.read_text(encoding="utf-8")
+        for other in {0, 1, 3, 4} - {code}:
+            rc, result, _ = _run_report("verify-conversion", other, receipt, tmp_path)
+            assert rc != 0 and result["outcome"] == "error"
+        for field, value in [("passed", "true" if code else "false"),
+                             ("failure_count", int(code == 0)), ("report_sha256", "bad")]:
+            lines = [line if not line.startswith(field + "=") else f"{field}={value}"
+                     for line in valid.splitlines()]
+            receipt.write_text("\n".join(lines) + "\n", encoding="utf-8")
+            rc, result, _ = _run_report("verify-conversion", code, receipt, tmp_path)
+            assert rc != 0 and result["outcome"] == "error" and not result["report_sha256"]
 
 
 def test_conversion_install_preflight(tmp_path):
     import yaml
 
     doc = yaml.safe_load((REPORT_PY.parent / "action.yml").read_text(encoding="utf-8"))
-    script = doc["runs"]["steps"][1]["run"]
-    for binary, contract, expected in [
-        ("3.9.0", "rules.json", 2), ("3.10.0", "rules.json", 0),
-        ("3.10.0", " ", 2), ("4.0.0", "rules.json", 2),
+    script = next(s["run"] for s in doc["runs"]["steps"]
+                  if s.get("name") == "Install worldflux-cli (wflux)")
+    base = dict(PATH=os.environ["PATH"], WF_MODE="verify-conversion", WF_CONVERSION="plan.json",
+                WF_INPUT_CONTRACT="", WF_OFFLINE="true", WF_WHEELHOUSE_DIR="",
+                WF_INSTALL_ZSTD="false", WF_INSTALL_LZ4="false", WF_INSTALL_PARQUET="false",
+                WF_ACTION_PATH=str(tmp_path), BINARY="3.10.0", WF_BASELINE="a", WF_CANDIDATE="b")
+    stub = """wflux(){ echo "wflux $BINARY"; }
+python(){ echo "$@"; return "${PROBE:-0}"; }
+"""
+    for options, expected in [
+        (dict(BINARY="3.9.0"), 2), ({}, 0), (dict(BINARY="4.0.0"), 2),
+        (dict(WF_CONVERSION=" "), 2), (dict(WF_CONVERSION="x\ny"), 2),
+        (dict(WF_MODE="audit"), 2), (dict(WF_MODE="diff", WF_CONVERSION="", WF_ACCEPTANCE="a"), 2),
+        (dict(WF_BASELINE="  "), 2), (dict(WF_CANDIDATE=""), 2), (dict(WF_ACCEPTANCE=" "), 2),
+        (dict(WF_INSTALL_VIDEO="yes"), 2), (dict(WF_INSTALL_VIDEO="true"), 0),
+        (dict(WF_INSTALL_VIDEO="true", PROBE="1"), 2),
+        (dict(WF_INSTALL_VIDEO="true", WF_OFFLINE="false"), 0),
     ]:
-        env = dict(os.environ, WF_MODE="verify-conversion", WF_CONVERSION=contract,
-                   WF_INPUT_CONTRACT="", WF_OFFLINE="true", WF_WHEELHOUSE_DIR="",
-                   WF_INSTALL_ZSTD="false", WF_INSTALL_LZ4="false", WF_INSTALL_PARQUET="false",
-                   WF_ACTION_PATH=str(tmp_path), BINARY=binary)
-        proc = subprocess.run(["bash", "-c", 'wflux(){ echo "wflux $BINARY"; }\n'+script],
-                              env=env, capture_output=True, text=True)
-        assert proc.returncode == expected, (proc.stdout, proc.stderr)
+        proc = subprocess.run(["bash", "-c", stub + script], env={**base, **options},
+                              capture_output=True, text=True)
+        assert proc.returncode == expected, (options, proc.stdout, proc.stderr)
+        if options.get("WF_OFFLINE") == "false":
+            assert "av>=14,<20" in proc.stdout
+            assert "worldflux-cli>=3.10.0,<4.0.0" in proc.stdout

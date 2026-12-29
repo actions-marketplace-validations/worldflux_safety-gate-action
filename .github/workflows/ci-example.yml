@@ -212,7 +212,7 @@ jobs:
           rows[9] = json.dumps({**json.loads(rows[9]), "action": [1]})
           path.write_text("\n".join(rows)+"\n")
           PY
-      - id: changed
+      - id: conversion_drift
         uses: ./
         with:
           mode: verify-conversion
@@ -225,8 +225,8 @@ jobs:
           json-path: drift.json
       - name: Verify advisory findings remain visible
         env:
-          RESULT: ${{ steps.changed.outputs.verdict }}
-          PASSED: ${{ steps.changed.outputs.passed }}
+          RESULT: ${{ steps.conversion_drift.outputs.verdict }}
+          PASSED: ${{ steps.conversion_drift.outputs.passed }}
         run: |
           test "$RESULT" = MISMATCH
           test "$PASSED" = false
