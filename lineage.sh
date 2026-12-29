@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Common preflight for install and execution.
 set -euo pipefail
-if [ "${WF_MODE:-}" = lineage ]; then
+if [[ "${WF_MODE:-}" == lineage ]]; then
   if [[ ! "${WF_PIN:-}" =~ ^[0-9a-f]{64}$ ]]; then
     echo "::error::lineage requires a trusted lowercase lineage-sha256"
     exit 2
@@ -16,7 +16,7 @@ if [ "${WF_MODE:-}" = lineage ]; then
     echo "::error::lineage only supports fail-on=not-verified"
     exit 2
   fi
-elif [ -n "${WF_EVIDENCE:-}${WF_PIN:-}" ]; then
+elif [[ -n "${WF_EVIDENCE:-}${WF_PIN:-}" ]]; then
   echo "::error::lineage-evidence and lineage-sha256 require mode=lineage"
   exit 2
 fi

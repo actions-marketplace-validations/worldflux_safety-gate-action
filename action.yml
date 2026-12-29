@@ -271,9 +271,7 @@ runs:
         WF_OFFLINE: ${{ inputs.offline }}
       run: |
         set -euo pipefail
-        if [[ "${WF_MODE:-}" == lineage || -n "${WF_EVIDENCE:-}${WF_PIN:-}" ]]; then
-          bash "$GITHUB_ACTION_PATH/lineage.sh"
-        fi
+        source "${GITHUB_ACTION_PATH:-$WF_ACTION_PATH}/lineage.sh"
         pip_flags=()
         cli_requirement='worldflux-cli>=3.0.0,<4.0.0'
         if [ -n "${WF_INPUT_CONTRACT:-}" ]; then
@@ -450,9 +448,7 @@ runs:
           fi
         }
         trap preflight_error EXIT
-        if [[ "${WF_MODE:-}" == lineage || -n "${WF_EVIDENCE:-}${WF_PIN:-}" ]]; then
-          bash "$GITHUB_ACTION_PATH/lineage.sh"
-        fi
+        source "${GITHUB_ACTION_PATH:-$WF_ACTION_PATH}/lineage.sh"
         if [ -n "${WF_INPUT_CONTRACT:-}" ] && [ "$WF_MODE" != diff ]; then
           echo "::error::input-contract requires mode=diff"
           exit 2

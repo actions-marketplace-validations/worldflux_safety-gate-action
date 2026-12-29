@@ -319,7 +319,7 @@ def test_contract_install_preflight(tmp_path):
         ("3.8.0", "input.json", "audit", "true", 2),
     ]:
         # Simulate a stale executable even after a successful online install.
-        env = dict(os.environ, WF_MODE=mode, WF_INPUT_CONTRACT=path, WF_OFFLINE=offline,
+        env = dict(os.environ, GITHUB_ACTION_PATH=str(REPORT_PY.parent), WF_MODE=mode, WF_INPUT_CONTRACT=path, WF_OFFLINE=offline,
                    WF_WHEELHOUSE_DIR="", WF_INSTALL_ZSTD="false", WF_INSTALL_LZ4="false",
                    WF_INSTALL_PARQUET="false", WF_ACTION_PATH=str(tmp_path), BINARY=binary)
         proc = subprocess.run(["bash", "-c", 'wflux(){ echo "wflux $BINARY"; }\npython(){ echo "$@"; }\n'+script],
@@ -380,7 +380,7 @@ def test_conversion_install_preflight(tmp_path):
     doc = yaml.safe_load((REPORT_PY.parent / "action.yml").read_text(encoding="utf-8"))
     script = next(s["run"] for s in doc["runs"]["steps"]
                   if s.get("name") == "Install worldflux-cli (wflux)")
-    base = dict(PATH=os.environ["PATH"], WF_MODE="verify-conversion", WF_CONVERSION="plan.json",
+    base = dict(PATH=os.environ["PATH"], GITHUB_ACTION_PATH=str(REPORT_PY.parent), WF_MODE="verify-conversion", WF_CONVERSION="plan.json",
                 WF_INPUT_CONTRACT="", WF_OFFLINE="true", WF_WHEELHOUSE_DIR="",
                 WF_INSTALL_ZSTD="false", WF_INSTALL_LZ4="false", WF_INSTALL_PARQUET="false",
                 WF_ACTION_PATH=str(tmp_path), BINARY="3.10.0", WF_BASELINE="a", WF_CANDIDATE="b")
@@ -446,3 +446,10 @@ def test_lineage_install(tmp_path):
         assert proc.returncode == expected, (case, proc.stdout, proc.stderr)
         if case.get("WF_OFFLINE") == "false":
             assert "worldflux-cli>=3.11.0,<4.0.0" in proc.stdout
+        if expected == 2:
+            message = {
+                "WF_EVIDENCE": "single-line paths", "WF_BASELINE": "single-line paths",
+                "WF_MODE": "require mode=lineage", "WF_FAIL_ON": "only supports fail-on",
+                "WF_PIN": "trusted lowercase",
+            }.get(next(iter(case)), "stable WorldFlux" if case.get("BINARY") == "4.0.0" else ">=3.11.0")
+            assert message in proc.stdout + proc.stderr
