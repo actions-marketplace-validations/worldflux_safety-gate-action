@@ -512,7 +512,15 @@ runs:
           # Only the current invocation may establish that an evaluation ran.
           # Never infer success from a possibly stale json-path in the workspace.
           local rc=0
-          result="$(mktemp)"
+          if [ "$2" = lineage ]; then
+            # macOS /var and /tmp are links. Use the physical runner scratch path
+            # for our own result only, retaining strict checks on user paths.
+            local scratch
+            scratch="$(CDPATH= cd -P -- "${TMPDIR:-/tmp}" && pwd -P)" || return 2
+            result="$(mktemp "$scratch/worldflux.XXXXXXXXXX")" || return 2
+          else
+            result="$(mktemp)"
+          fi
           trap 'rm -f -- "$result"' EXIT
           case "$2" in
             curate|chunk-audit|sim-check|inspect-onnx)
