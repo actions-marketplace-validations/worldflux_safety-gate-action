@@ -461,13 +461,16 @@ def test_lineage_physical_scratch(tmp_path):
 
     doc = yaml.safe_load((REPORT_PY.parent / "action.yml").read_text(encoding="utf-8"))
     step = next(s for s in doc["runs"]["steps"] if s.get("id") == "run-gate")
-    values = {k: field["default"] for k, field in doc["inputs"].items()}
+    values = {k: field.get("default", "") for k, field in doc["inputs"].items()}
     values.update({"mode": "lineage", "candidate": "lot", "lineage-evidence": "evidence",
                    "lineage-sha256": VALID_SHA})
     env = {k: v for k, v in os.environ.items() if not k.startswith(("WF_", "GITHUB_"))}
     for key, expression in step["env"].items():
-        name = expression.removeprefix("${{ inputs.").removesuffix(" }}")
-        env[key] = values[name]
+        if expression.startswith("${{ inputs.") and expression.endswith(" }}"):
+            name = expression.removeprefix("${{ inputs.").removesuffix(" }}")
+            env[key] = values[name]
+        else:
+            env[key] = str(expression)
     env.update(GITHUB_ACTION_PATH=REPORT_PY.parent.as_posix(), GITHUB_OUTPUT="result")
     root = tmp_path / "physical space"
     scratch = root / "sub"
@@ -476,7 +479,17 @@ def test_lineage_physical_scratch(tmp_path):
     bash = "bash"
     if sys.platform == "win32":
         import _winapi
-        bash = str(Path(os.environ["ProgramFiles"]) / "Git/bin/bash.exe")
+        import shutil
+
+        git = shutil.which("git")
+        candidates = [Path(os.environ["GIT_BASH"])] if os.environ.get("GIT_BASH") else []
+        if git:
+            candidates.append(Path(git).resolve().parents[1] / "bin/bash.exe")
+        if "LOCALAPPDATA" in os.environ:
+            candidates.append(Path(os.environ["LOCALAPPDATA"]) / "Programs/Git/bin/bash.exe")
+        candidates.append(Path(os.environ.get("ProgramFiles", "C:/Program Files")) / "Git/bin/bash.exe")
+        assert any(x.is_file() for x in candidates), "Install Git Bash or set GIT_BASH"
+        bash = str(next(x for x in candidates if x.is_file()))
         _winapi.CreateJunction(str(root), str(alias))
     else:
         alias.symlink_to(root, target_is_directory=True)
@@ -499,7 +512,7 @@ wflux(){
                                   cwd=tmp_path, env=env, capture_output=True, text=True)
             assert proc.returncode == expected, (proc.stdout, proc.stderr)
             assert ("WFLUX_STUB_CALLED" in proc.stdout) == (expected == 0)
-            fields = dict(line.split("=", 1) for line in out.read_text().splitlines())
+            fields = dict(line.split("=", 1) for line in out.read_text(encoding="utf-8").splitlines())
             assert fields["verdict"] == ("VERIFIED" if not expected else "FAIL_CLI_ERROR")
             assert not list(root.rglob("worldflux.*"))
     finally:
@@ -507,3 +520,20 @@ wflux(){
             alias.rmdir()
         else:
             alias.unlink()
+
+
+def test_lineage_release_parity():
+    """Pin the shared gate from the 3.11.0 release without requiring private CI credentials."""
+    import hashlib
+    import yaml
+
+    root = REPORT_PY.parent
+    doc = yaml.safe_load((root / "action.yml").read_text(encoding="utf-8"))
+    gate = next(step for step in doc["runs"]["steps"] if step.get("id") == "run-gate")
+    run = gate["run"]
+    # Refresh only after comparing both release checkouts. The ONNX branches differ.
+    shared = [gate["env"], run[:run.index('case "$WF_MODE" in')],
+              run[run.index("  lineage)"):run.index("  verify-conversion)")],
+              (root / "lineage.sh").read_text(encoding="utf-8")]
+    encoded = json.dumps(shared, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    assert hashlib.sha256(encoded).hexdigest() == "7125a5d64f7c535c91c7bcdf9e6984443c8bd89520f10eb23c2a3e65fb754ea3"
