@@ -26,14 +26,14 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Install worldflux-cli 3.7.0 and run self-tests
+      - name: Install worldflux-cli 3.7.1 and run self-tests
         run: |
           uv venv --python 3.12 .venv
-          uv pip install --python .venv/bin/python worldflux-cli==3.7.0 pytest pyyaml
-          .venv/bin/wflux --version | grep -Fx 'wflux 3.7.0'
+          uv pip install --python .venv/bin/python worldflux-cli==3.7.1 pytest pyyaml
+          .venv/bin/wflux --version | grep -Fx 'wflux 3.7.1'
           .venv/bin/wflux --help > /dev/null
           .venv/bin/wflux diff --help > /dev/null
           .venv/bin/wflux mod-gate --help > /dev/null
           .venv/bin/wflux batch --help > /dev/null
           .venv/bin/wflux verify-mod-gate --help > /dev/null
-          .venv/bin/pytest tests/test_report.py -q
+          .venv/bin/pytest tests/test_report.py tests/test_docs_and_truth.py -q
