@@ -164,7 +164,7 @@ Use `fail-on: none` to collect findings without blocking the job (`wflux diff` w
 
 ## Outputs
 
-The evaluation step writes `outcome`, `exit_code` (the CLI status), `passed`, `failure_count`, `verdict`, `report_path`, `json_path`, `sarif_path`, `junit_path`, and `report_sha256`. Disabling `github-summary` keeps these outputs. Unsupported artifacts and error paths are blank. Earlier setup or installation failures may leave the evaluation step unstarted, so check the job status as well.
+The evaluation step writes `outcome`, `exit_code` (the CLI status), `passed`, `failure_count`, `verdict`, `report_path`, `json_path`, `sarif_path`, `junit_path`, and `report_sha256`. Disabling `github-summary` keeps these outputs. Unsupported artifacts and error paths are blank. If setup fails before evaluation, the action defaults to an error outcome with no evidence digest. Always check the job status.
 
 ---
 

@@ -270,7 +270,7 @@ def test_action_yml_embedded_onnx_sha_executes_cleanly(tmp_path: Path) -> None:
 
 def test_diff_contract_requires_current_evidence(tmp_path, monkeypatch):
     monkeypatch.setenv("WF_INPUT_CONTRACT", "policy.json")
-    monkeypatch.delenv("WF_FAIL_ON", raising=False)
+    monkeypatch.setenv("WF_FAIL_ON", "regression-or-incomparable")
     receipt = tmp_path / "outputs"
     header = f"passed=false\nfailure_count=0\nverdict=INCOMPARABLE\nreport_sha256={VALID_SHA}\n"
     statuses = (
@@ -280,6 +280,7 @@ def test_diff_contract_requires_current_evidence(tmp_path, monkeypatch):
     for code, evidence, expected in [
         (3, "", "error"),
         (3, statuses, "incomplete"),
+        (3, statuses.replace("status=FAIL", "status=INDETERMINATE"), "incomplete"),
         (0, statuses, "error"),
     ]:
         receipt.write_text(header + evidence, encoding="utf-8")
@@ -288,10 +289,35 @@ def test_diff_contract_requires_current_evidence(tmp_path, monkeypatch):
         assert result["outcome"] == expected
         if expected == "incomplete":
             assert result["baseline_input_status"] == "PASS"
-            assert result["candidate_input_status"] == "FAIL"
+            assert "candidate_input_status=" + result["candidate_input_status"] in evidence
             assert result["input_contract_sha256"] == VALID_SHA
     monkeypatch.setenv("WF_FAIL_ON", "none")
     status, result, _ = _run_report("diff", 0, receipt, tmp_path)
     assert status == 0
     assert result["outcome"] == "incomplete"
     assert result["passed"] == "false"
+
+
+def test_contract_install_preflight(tmp_path):
+    import yaml
+
+    doc = yaml.safe_load((REPORT_PY.parent / "action.yml").read_text(encoding="utf-8"))
+    script = doc["runs"]["steps"][1]["run"]
+    for binary, path, mode, offline, expected in [
+        ("3.7.1", "", "diff", "true", 0),
+        ("3.7.1", "input.json", "diff", "true", 2),
+        ("3.7.1", "input.json", "diff", "false", 2),
+        ("3.8.0", "input.json", "diff", "true", 0),
+        ("3.8.0", "  ", "diff", "true", 2),
+        ("3.8.0", "in\nput", "diff", "true", 2),
+        ("3.8.0", "input.json", "audit", "true", 2),
+    ]:
+        # Simulate a stale executable even after a successful online install.
+        env = dict(os.environ, WF_MODE=mode, WF_INPUT_CONTRACT=path, WF_OFFLINE=offline,
+                   WF_WHEELHOUSE_DIR="", WF_INSTALL_ZSTD="false", WF_INSTALL_LZ4="false",
+                   WF_INSTALL_PARQUET="false", WF_ACTION_PATH=str(tmp_path), BINARY=binary)
+        proc = subprocess.run(["bash", "-c", 'wflux(){ echo "wflux $BINARY"; }\npython(){ echo "$@"; }\n'+script],
+                              env=env, capture_output=True, text=True)
+        assert proc.returncode == expected, (proc.stdout, proc.stderr)
+        if offline == "false":
+            assert "worldflux-cli>=3.8.0,<4.0.0" in proc.stdout

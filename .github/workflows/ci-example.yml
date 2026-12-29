@@ -70,8 +70,15 @@ jobs:
         env:
           CLI_VERSION: ${{ matrix.version }}
         run: |
-          python -m pip install --only-binary=:all: "worldflux-cli${CLI_VERSION:+==$CLI_VERSION}"
-          wflux sample --preset warehouse-mcap --out warehouse.mcap
+          if [ -n "$CLI_VERSION" ]; then
+            python -m pip install --only-binary=:all: "worldflux-cli==$CLI_VERSION"
+            wflux sample --preset warehouse-mcap --out warehouse.mcap
+          else
+            python -m venv "$RUNNER_TEMP/generator"
+            "$RUNNER_TEMP/generator/bin/pip" install --only-binary=:all: worldflux-cli==3.8.0
+            "$RUNNER_TEMP/generator/bin/wflux" sample --preset warehouse-mcap --out warehouse.mcap
+            if command -v wflux; then exit 1; fi
+          fi
           cat > inputs.json <<'JSON'
           {"schemaVersion":"wf-mcap-input-contract-v1","required":{"/worldflux/hri_state":{"schema":"worldflux/hri_state","encoding":"json","clock":"log_time","min_messages":5}},"optional":{}}
           JSON
@@ -88,14 +95,30 @@ jobs:
       - name: Verify published CLI and action compatibility
         env:
           CONTRACT: ${{ matrix.contract }}
+          EXPECTED_VERSION: ${{ matrix.version || '3.8.0' }}
           STATUS: ${{ steps.compare.outputs.candidate_input_status }}
+          BASE_STATUS: ${{ steps.compare.outputs.baseline_input_status }}
           RESULT: ${{ steps.compare.outputs.outcome }}
           DIGEST: ${{ steps.compare.outputs.input_contract_sha256 }}
         run: |
+          test "$(wflux --version)" = "wflux $EXPECTED_VERSION"
           test "$RESULT" = pass
+          python - <<'PY'
+          import json, os
+          from pathlib import Path
+          receipt = json.loads(Path("receipt.json").read_bytes())
+          assert receipt["verdict"] == "CLEAN"
+          if os.environ["CONTRACT"]:
+              check = receipt["input_readiness"]
+              assert check["contract_sha256"] == os.environ["DIGEST"]
+              assert check["baseline"]["status"] == check["candidate"]["status"] == "PASS"
+          else:
+              assert "input_readiness" not in receipt
+          PY
           if [ -n "$CONTRACT" ]; then
+            test "$BASE_STATUS" = PASS
             test "$STATUS" = PASS
             test "$DIGEST" = "$(sha256sum inputs.json | cut -d' ' -f1)"
           else
-            test -z "$STATUS$DIGEST"
+            test -z "$BASE_STATUS$STATUS$DIGEST"
           fi
