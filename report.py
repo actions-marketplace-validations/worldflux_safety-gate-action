@@ -19,6 +19,9 @@ FIELDS = (
     "junit_path",
     "outcome",
     "exit_code",
+    "baseline_input_status",
+    "candidate_input_status",
+    "input_contract_sha256",
 )
 JSON_CHECKS = {
     "curate": "curation_sha256",
@@ -26,9 +29,13 @@ JSON_CHECKS = {
     "sim-check": "sim_check_sha256",
     "inspect-onnx": "file_sha256",
 }
-# These two commands have no --fail-on switch and return 2 for both
-# findings and execution faults. Require a matching verdict from this run.
+# Commands without --fail-on need a matching current verdict to allow advisory exits.
 ADVISORY_EXITS = {
+    ("verify-conversion", 1): {"MISMATCH"},
+    ("verify-conversion", 3): {"INCOMPLETE"},
+    ("accept", 1): {"REJECT"},
+    ("accept", 3): {"INCOMPLETE"},
+    ("accept", 4): {"REVIEW"},
     ("gate", 2): {"RELEASE_BLOCKED", "INSUFFICIENT_COVERAGE"},
     ("mod-gate", 1): {"MOC_REVIEW_REQUIRED_R1508"},
     ("mod-gate", 2): {"SUBSTANTIAL_MODIFICATION_CE_TRIGGER"},
@@ -204,12 +211,41 @@ def evaluate(command: str, code: int, path: Path) -> tuple[dict[str, str], int]:
         or not re.fullmatch(r"[0-9a-f]{64}", result["report_sha256"])
     ):
         raise ValueError("invalid or missing result fields")
+    if command == "lineage":
+        verdict = result["verdict"]
+        pin = os.environ.get("WF_PIN", "")
+        if (not re.fullmatch(r"[0-9a-f]{64}", pin)
+                or {"VERIFIED": 0, "BROKEN": 1, "INCOMPLETE": 3}.get(verdict) != code
+                or result["passed"] != ("true" if code == 0 else "false")
+                or result["failure_count"] != ("0" if code == 0 else "1")
+                or (code == 0 and result.get("lineage_sha256") != pin)
+                or os.environ.get("WF_FAIL_ON", "") not in ("", "not-verified")):
+            raise ValueError("inconsistent lineage evidence")
+    if command in ("accept", "verify-conversion"):
+        expected = ({"ACCEPT": 0, "REJECT": 1, "INCOMPLETE": 3, "REVIEW": 4}
+                    if command == "accept" else {"MATCH": 0, "MISMATCH": 1, "INCOMPLETE": 3})
+        if (expected.get(result["verdict"]) != code
+                or (result["passed"] == "true") != (code == 0)
+                or (int(result["failure_count"]) == 0) != (code == 0)):
+            raise ValueError("inconsistent " + command + " receipt")
+    if command == "diff" and os.environ.get("WF_INPUT_CONTRACT"):
+        statuses = {result["baseline_input_status"], result["candidate_input_status"]}
+        if not statuses <= {"PASS", "FAIL", "INDETERMINATE"} or not re.fullmatch(
+            r"[0-9a-f]{64}", result["input_contract_sha256"]
+        ):
+            raise ValueError("missing or invalid input contract evidence")
+        if statuses != {"PASS"}:
+            strict = (os.environ.get("WF_FAIL_ON") or "regression-or-incomparable") == "regression-or-incomparable"
+            if (result["verdict"], result["passed"], code) != ("INCOMPARABLE", "false", 3 if strict else 0):
+                raise ValueError("inconsistent input contract result")
     if code and result["passed"] == "true":
         raise ValueError("command failed after reporting a pass")
     result["outcome"] = "pass" if result["passed"] == "true" else "finding"
     if result["verdict"] == "REVIEW":
         result["outcome"] = "review"
     if result["verdict"] in {"INSUFFICIENT_COVERAGE", "INCOMPARABLE", "PARTIAL_CLEAN_INCOMPLETE_COVERAGE"}:
+        result["outcome"] = "incomplete"
+    if command in ("accept", "verify-conversion", "lineage") and result["verdict"] == "INCOMPLETE":
         result["outcome"] = "incomplete"
     if os.environ.get("WF_FAIL_ON") == "none" and code:
         if command not in JSON_CHECKS and result["verdict"] not in ADVISORY_EXITS.get(

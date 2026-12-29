@@ -6,9 +6,45 @@ branding:
   color: 'gray-dark'
 inputs:
   mode:
-    description: 'Gate mode (`audit`, `diff`, `batch`, `gate`, `mod-gate`, `onnx-budget`, `curate`, `chunk-audit`, or `sim-check`)'
+    description: 'Gate mode (`audit`, `accept`, `lineage`, `verify-conversion`, `diff`, `batch`, `gate`, `mod-gate`, `onnx-budget`, `curate`, `chunk-audit`, or `sim-check`)'
     required: false
     default: 'audit'
+  lineage-evidence:
+    description: 'Directory containing numbered WorldFlux receipts for lineage'
+    required: false
+    default: ''
+  lineage-sha256:
+    description: 'Independently trusted lineage digest for the current lot and source scope'
+    required: false
+    default: ''
+  conversion-contract:
+    description: 'Reviewed conversion contract for verify-conversion (baseline=source, candidate=target)'
+    required: false
+    default: ''
+  acceptance-receipt:
+    description: 'Optional target ACCEPT receipt to bind to the conversion'
+    required: false
+    default: ''
+  install-video:
+    description: 'Install PyAV for mapped MP4 conversion checks'
+    required: false
+    default: 'false'
+  delivery-manifest:
+    description: 'Supplier manifest file for accept (outside inputs-path)'
+    required: false
+    default: ''
+  requirements:
+    description: 'Trusted buyer requirements file for accept (outside inputs-path)'
+    required: false
+    default: ''
+  previous-receipt:
+    description: 'Optional earlier acceptance JSON for the same lot and requirements'
+    required: false
+    default: ''
+  input-contract:
+    description: 'Local MCAP input contract for both sides of diff. Sets default fail-on to regression-or-incomparable.'
+    required: false
+    default: ''
   baseline:
     description: 'Baseline rollout file (.mcap/.jsonl/.json) for `diff`, `mod-gate`, or optional `gate`'
     required: false
@@ -18,7 +54,7 @@ inputs:
     required: false
     default: ''
   inputs-path:
-    description: 'Directory or path for `batch` fleet sweep mode'
+    description: 'Directory for accept or path for batch fleet sweep'
     required: false
     default: ''
   policy:
@@ -166,21 +202,30 @@ inputs:
     required: false
     default: 'false'
 outputs:
+  baseline_input_status:
+    description: 'Baseline contract result (PASS, FAIL, INDETERMINATE) when requested'
+    value: ${{ steps.run-gate.outputs.baseline_input_status }}
+  candidate_input_status:
+    description: 'Candidate contract result (PASS, FAIL, INDETERMINATE) when requested'
+    value: ${{ steps.run-gate.outputs.candidate_input_status }}
+  input_contract_sha256:
+    description: 'SHA-256 of the contract used for both MCAP recordings'
+    value: ${{ steps.run-gate.outputs.input_contract_sha256 }}
   outcome:
     description: 'One of pass, finding, review, incomplete, or error. Preserved in advisory mode.'
-    value: ${{ steps.run-gate.outputs.outcome }}
+    value: ${{ steps.run-gate.outputs.outcome || 'error' }}
   exit_code:
-    description: 'Original CLI exit code before action policy, or 2 if input validation stopped the run'
-    value: ${{ steps.run-gate.outputs.exit_code }}
+    description: 'CLI exit before action policy. Setup or input validation failure before evaluation is normalized to 2.'
+    value: ${{ steps.run-gate.outputs.exit_code || '2' }}
   passed:
     description: 'Boolean string (`true` or `false`) indicating whether the safety gate passed'
-    value: ${{ steps.run-gate.outputs.passed }}
+    value: ${{ steps.run-gate.outputs.passed || 'false' }}
   failure_count:
     description: 'Number of failing checks or files reported by the gate'
-    value: ${{ steps.run-gate.outputs.failure_count }}
+    value: ${{ steps.run-gate.outputs.failure_count || '0' }}
   verdict:
     description: 'Deterministic verdict string emitted by wflux'
-    value: ${{ steps.run-gate.outputs.verdict }}
+    value: ${{ steps.run-gate.outputs.verdict || 'FAIL_CLI_ERROR' }}
   report_path:
     description: 'Path to generated HTML safety report or dossier (if configured)'
     value: ${{ steps.run-gate.outputs.report_path }}
@@ -209,14 +254,59 @@ runs:
       shell: bash
       env:
         WF_ACTION_PATH: ${{ github.action_path }}
+        WF_MODE: ${{ inputs.mode }}
+        WF_PIN: ${{ inputs.lineage-sha256 }}
+        WF_EVIDENCE: ${{ inputs.lineage-evidence }}
+        WF_INPUT_CONTRACT: ${{ inputs.input-contract }}
         WF_INSTALL_ZSTD: ${{ inputs.install-zstd }}
         WF_INSTALL_LZ4: ${{ inputs.install-lz4 }}
         WF_INSTALL_PARQUET: ${{ inputs.install-parquet }}
+        WF_INSTALL_VIDEO: ${{ inputs.install-video }}
+        WF_CONVERSION: ${{ inputs.conversion-contract }}
+        WF_ACCEPTANCE: ${{ inputs.acceptance-receipt }}
+        WF_BASELINE: ${{ inputs.baseline }}
+        WF_CANDIDATE: ${{ inputs.candidate }}
+        WF_FAIL_ON: ${{ inputs.fail-on }}
         WF_WHEELHOUSE_DIR: ${{ inputs.wheelhouse-dir }}
         WF_OFFLINE: ${{ inputs.offline }}
       run: |
         set -euo pipefail
+        source "${GITHUB_ACTION_PATH:-$WF_ACTION_PATH}/lineage.sh"
         pip_flags=()
+        cli_requirement='worldflux-cli>=3.0.0,<4.0.0'
+        if [ -n "${WF_INPUT_CONTRACT:-}" ]; then
+          if [ "${WF_MODE:-}" != diff ]; then
+            echo "::error::input-contract requires mode=diff"
+            exit 2
+          fi
+          if [[ "$WF_INPUT_CONTRACT" =~ ^[[:space:]]+$ || "$WF_INPUT_CONTRACT" == *$'\n'* || "$WF_INPUT_CONTRACT" == *$'\r'* ]]; then
+            echo "::error::input-contract cannot be whitespace or contain line breaks"
+            exit 2
+          fi
+          cli_requirement='worldflux-cli>=3.8.0,<4.0.0'
+        fi
+        if [ "${WF_MODE:-}" = lineage ]; then
+          cli_requirement='worldflux-cli>=3.11.0,<4.0.0'
+        fi
+        if [ "${WF_MODE:-}" = accept ]; then
+          cli_requirement='worldflux-cli>=3.9.0,<4.0.0'
+        fi
+        case "${WF_INSTALL_VIDEO:-false}" in
+          true|false) ;;
+          *) echo "::error::install-video must be true or false"; exit 2 ;;
+        esac
+        if [ "${WF_MODE:-}" = verify-conversion ]; then
+          for arg in "${WF_BASELINE:-}" "${WF_CANDIDATE:-}" "${WF_CONVERSION:-}" "${WF_ACCEPTANCE:--}"; do
+            if [[ -z "$arg" || "$arg" =~ ^[[:space:]]+$ || "$arg" == *$'\n'* || "$arg" == *$'\r'* ]]; then
+              echo "::error::verify-conversion requires nonblank single-line paths for baseline, candidate, conversion-contract and any acceptance-receipt"
+              exit 2
+            fi
+          done
+          cli_requirement='worldflux-cli>=3.10.0,<4.0.0'
+        elif [ -n "${WF_CONVERSION:-}${WF_ACCEPTANCE:-}" ]; then
+          echo "::error::conversion-contract and acceptance-receipt require mode=verify-conversion"
+          exit 2
+        fi
         if [ -n "$WF_WHEELHOUSE_DIR" ]; then
           if [ ! -d "$WF_WHEELHOUSE_DIR" ]; then
             echo "wflux error: wheelhouse-dir does not exist or is not a directory: $WF_WHEELHOUSE_DIR" >&2
@@ -241,6 +331,10 @@ runs:
             echo "wflux error: offline mode requires pre-installed lz4 (or pass wheelhouse-dir)." >&2
             exit 2
           fi
+          if [ "${WF_INSTALL_VIDEO:-false}" = true ] && ! python -c "import av" >/dev/null 2>&1; then
+            echo "wflux error: offline video checks require PyAV (or pass wheelhouse-dir)." >&2
+            exit 2
+          fi
           if [ "$WF_INSTALL_PARQUET" = "true" ] && ! python -c "import pyarrow" >/dev/null 2>&1; then
             echo "wflux error: offline mode requires pre-installed pyarrow (or pass wheelhouse-dir)." >&2
             exit 2
@@ -253,7 +347,7 @@ runs:
               python -m pip install --no-deps "$WF_ACTION_PATH/../../packages/worldflux-cli"
             fi
           else
-            python -m pip install "${pip_flags[@]}" 'worldflux-cli>=3.0.0,<4.0.0'
+            python -m pip install "${pip_flags[@]}" "$cli_requirement"
           fi
           if [ "$WF_INSTALL_ZSTD" = "true" ]; then
             if ! python -c "import sys; raise SystemExit(0 if sys.version_info >= (3, 14) else 1)"; then
@@ -262,6 +356,9 @@ runs:
           fi
           if [ "$WF_INSTALL_LZ4" = "true" ]; then
             python -m pip install "${pip_flags[@]}" 'lz4>=4.0,<5.0'
+          fi
+          if [ "${WF_INSTALL_VIDEO:-false}" = true ]; then
+            python -m pip install "${pip_flags[@]}" 'av>=14,<20'
           fi
           if [ "$WF_INSTALL_PARQUET" = "true" ]; then
             python -m pip install "${pip_flags[@]}" 'pyarrow>=15.0,<25.0'
@@ -273,14 +370,42 @@ runs:
           exit 2
         fi
 
+        if [ -n "${WF_INPUT_CONTRACT:-}" ] && [[ ! "$actual" =~ ^wflux[[:space:]]3[.]([89]|[1-9][0-9]+)[.] ]]; then
+          echo "::error::input-contract requires worldflux-cli >=3.8.0,<4.0.0"
+          exit 2
+        fi
+
+        if [ "${WF_MODE:-}" = accept ] && [[ ! "$actual" =~ ^wflux[[:space:]]3[.](9|[1-9][0-9]+)[.] ]]; then
+          echo "::error::accept requires worldflux-cli >=3.9.0,<4.0.0"
+          exit 2
+        fi
+
+        if [ "${WF_MODE:-}" = verify-conversion ] && [[ ! "$actual" =~ ^wflux[[:space:]]3[.][1-9][0-9]+[.] ]]; then
+          echo "::error::verify-conversion requires worldflux-cli >=3.10.0,<4.0.0"
+          exit 2
+        fi
+
+        if [ "${WF_MODE:-}" = lineage ] && [[ ! "$actual" =~ ^wflux[[:space:]]3[.](1[1-9]|[2-9][0-9]|[1-9][0-9]{2,})[.] ]]; then
+          echo "::error::lineage requires worldflux-cli >=3.11.0,<4.0.0"
+          exit 2
+        fi
+
     - name: Run WorldFlux Safety Gate
       id: run-gate
       shell: bash
       env:
         WF_MODE: ${{ inputs.mode }}
+        WF_PIN: ${{ inputs.lineage-sha256 }}
+        WF_EVIDENCE: ${{ inputs.lineage-evidence }}
+        WF_INPUT_CONTRACT: ${{ inputs.input-contract }}
         WF_BASELINE: ${{ inputs.baseline }}
         WF_CANDIDATE: ${{ inputs.candidate }}
         WF_INPUTS_PATH: ${{ inputs.inputs-path }}
+        WF_MANIFEST: ${{ inputs.delivery-manifest }}
+        WF_REQUIREMENTS: ${{ inputs.requirements }}
+        WF_PREVIOUS: ${{ inputs.previous-receipt }}
+        WF_CONVERSION: ${{ inputs.conversion-contract }}
+        WF_ACCEPTANCE: ${{ inputs.acceptance-receipt }}
         WF_LEGACY_POLICY: ${{ inputs.policy }}
         WF_PROFILE: ${{ inputs.profile }}
         WF_POLICY_FILE: ${{ inputs.policy-file }}
@@ -318,10 +443,31 @@ runs:
         preflight_error() {
           if [ -n "${GITHUB_OUTPUT:-}" ]; then
             printf '%s\n' outcome=error exit_code=2 passed=false failure_count=1 verdict=FAIL_CLI_ERROR \
-              report_path= json_path= sarif_path= junit_path= report_sha256= >> "$GITHUB_OUTPUT"
+              report_path= json_path= sarif_path= junit_path= report_sha256= \
+              baseline_input_status= candidate_input_status= input_contract_sha256= >> "$GITHUB_OUTPUT"
           fi
         }
         trap preflight_error EXIT
+        source "${GITHUB_ACTION_PATH:-$WF_ACTION_PATH}/lineage.sh"
+        if [ -n "${WF_INPUT_CONTRACT:-}" ] && [ "$WF_MODE" != diff ]; then
+          echo "::error::input-contract requires mode=diff"
+          exit 2
+        fi
+        if [ -n "${WF_MANIFEST:-}${WF_REQUIREMENTS:-}${WF_PREVIOUS:-}" ] && [ "$WF_MODE" != accept ]; then
+          echo "::error::delivery-manifest, requirements and previous-receipt require mode=accept"
+          exit 2
+        fi
+        if [ "${WF_MODE:-}" = verify-conversion ]; then
+          for arg in "${WF_BASELINE:-}" "${WF_CANDIDATE:-}" "${WF_CONVERSION:-}" "${WF_ACCEPTANCE:--}"; do
+            if [[ -z "$arg" || "$arg" =~ ^[[:space:]]+$ || "$arg" == *$'\n'* || "$arg" == *$'\r'* ]]; then
+              echo "::error::verify-conversion requires nonblank single-line paths for baseline, candidate, conversion-contract and any acceptance-receipt"
+              exit 2
+            fi
+          done
+        elif [ -n "${WF_CONVERSION:-}${WF_ACCEPTANCE:-}" ]; then
+          echo "::error::conversion-contract and acceptance-receipt require mode=verify-conversion"
+          exit 2
+        fi
         cand="$WF_CANDIDATE"
         policy_file="$WF_POLICY_FILE"
         if [ -n "$WF_LEGACY_POLICY" ]; then
@@ -366,7 +512,15 @@ runs:
           # Only the current invocation may establish that an evaluation ran.
           # Never infer success from a possibly stale json-path in the workspace.
           local rc=0
-          result="$(mktemp)"
+          if [ "$2" = lineage ]; then
+            # macOS /var and /tmp are links. Use the physical runner scratch path
+            # for our own result only, retaining strict checks on user paths.
+            local scratch
+            scratch="$(CDPATH= cd -P -- "${TMPDIR:-/tmp}" && pwd -P)" || return 2
+            result="$(mktemp "${scratch%/}/worldflux.XXXXXXXXXX")" || return 2
+          else
+            result="$(mktemp)"
+          fi
           trap 'rm -f -- "$result"' EXIT
           case "$2" in
             curate|chunk-audit|sim-check|inspect-onnx)
@@ -432,8 +586,13 @@ runs:
               echo "::error::inputs.baseline and inputs.candidate are required for mode=diff"
               exit 2
             fi
+            args=("$baseline_arg" "$cand")
             fail_on="${WF_FAIL_ON:-regression}"
-            args=("$baseline_arg" "$cand" --fail-on "$fail_on")
+            if [ -n "${WF_INPUT_CONTRACT:-}" ]; then
+              args+=("--input-contract=$WF_INPUT_CONTRACT")
+              fail_on="${WF_FAIL_ON:-regression-or-incomparable}"
+            fi
+            args+=(--fail-on "$fail_on")
             add_common_policy_flags
             if [ -n "$perturb" ]; then args+=(--perturb "$perturb"); fi
             if [ -n "$WF_REPORT" ]; then args+=(--report "$WF_REPORT"); fi
@@ -442,7 +601,7 @@ runs:
             if [ -n "$WF_JUNIT" ]; then args+=(--junit "$WF_JUNIT"); fi
             if [ -n "$WF_FIXES" ]; then args+=(--export-fixes "$WF_FIXES"); fi
             add_gh_summary_flag
-            run_check wflux diff "${args[@]}"
+            WF_FAIL_ON="$fail_on" run_check wflux diff "${args[@]}"
             ;;
 
           batch)
@@ -527,6 +686,57 @@ runs:
             run_check wflux check-onnx-budget "${args[@]}"
             ;;
 
+          lineage)
+            if [[ "$WF_PROFILE" != "" && "$WF_PROFILE" != "iso15066" ]] || [ -n "$WF_LEGACY_POLICY$WF_POLICY_FILE$WF_POLICY_BASE$WF_POLICY_CAND$WF_INPUTS_PATH$perturb$WF_MIN_EVALUATED$WF_JUNIT$WF_SARIF$WF_CSV$WF_FIXES" ]; then
+              echo "::error::unsupported option for lineage"
+              exit 2
+            fi
+            args=("--evidence=$WF_EVIDENCE" "--expect=$WF_PIN" --format summary)
+            if [ -n "$WF_BASELINE" ]; then args+=("--source=$WF_BASELINE"); fi
+            if [ -n "$WF_JSON" ]; then args+=("--json=$WF_JSON"); fi
+            if [ -n "$WF_REPORT" ]; then args+=("--report=$WF_REPORT"); fi
+            add_gh_summary_flag
+            run_check wflux lineage "${args[@]}" -- "$cand"
+            ;;
+
+          verify-conversion)
+            if [[ "$WF_PROFILE" != "" && "$WF_PROFILE" != "iso15066" ]] || [ -n "$WF_LEGACY_POLICY$WF_POLICY_FILE$WF_POLICY_BASE$WF_POLICY_CAND$WF_INPUTS_PATH$perturb$WF_JUNIT$WF_SARIF$WF_CSV$WF_FIXES" ]; then
+              echo "::error::unsupported option for verify-conversion"
+              exit 2
+            fi
+            if [ -n "$WF_FAIL_ON" ] && [ "$WF_FAIL_ON" != none ] && [ "$WF_FAIL_ON" != not-matched ]; then
+              echo "::error::verify-conversion fail-on must be not-matched or none"
+              exit 2
+            fi
+            args=("$baseline_arg" "$cand" "--contract=$WF_CONVERSION" --format summary)
+            if [ -n "$WF_ACCEPTANCE" ]; then args+=("--acceptance=$WF_ACCEPTANCE"); fi
+            if [ -n "$WF_JSON" ]; then args+=("--json=$WF_JSON"); fi
+            if [ -n "$WF_REPORT" ]; then args+=("--report=$WF_REPORT"); fi
+            add_gh_summary_flag
+            run_check wflux verify-conversion "${args[@]}"
+            ;;
+          accept)
+            if [[ "$WF_PROFILE" != "" && "$WF_PROFILE" != "iso15066" ]] || [ -n "$WF_LEGACY_POLICY$WF_POLICY_FILE$WF_POLICY_BASE$WF_POLICY_CAND$WF_CANDIDATE$WF_BASELINE$perturb$WF_JUNIT$WF_SARIF$WF_CSV$WF_FIXES" ]; then
+              echo "::error::accept only supports delivery-specific inputs, json-path, report-path and fail-on"
+              exit 2
+            fi
+            if [ -z "$WF_INPUTS_PATH" ] || [ -z "$WF_MANIFEST" ] || [ -z "$WF_REQUIREMENTS" ]; then
+              echo "::error::accept requires inputs-path, delivery-manifest and requirements"
+              exit 2
+            fi
+            if [ -n "$WF_FAIL_ON" ] && [ "$WF_FAIL_ON" != none ] && [ "$WF_FAIL_ON" != not-accepted ]; then
+              echo "::error::accept fail-on must be not-accepted or none"
+              exit 2
+            fi
+            target="$WF_INPUTS_PATH"
+            if [[ "$target" == -* ]]; then target="./$target"; fi
+            args=("$target" "--manifest=$WF_MANIFEST" "--requirements=$WF_REQUIREMENTS" --format summary)
+            if [ -n "$WF_PREVIOUS" ]; then args+=("--previous=$WF_PREVIOUS"); fi
+            if [ -n "$WF_JSON" ]; then args+=("--json=$WF_JSON"); fi
+            if [ -n "$WF_REPORT" ]; then args+=("--report=$WF_REPORT"); fi
+            add_gh_summary_flag
+            run_check wflux accept "${args[@]}"
+            ;;
           curate)
             target="${WF_INPUTS_PATH:-$cand}"
             if [ -z "$target" ]; then

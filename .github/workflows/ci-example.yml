@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -14,6 +15,7 @@ concurrency:
 
 jobs:
   verify-cli-wrapper:
+    timeout-minutes: 8
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -26,14 +28,303 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Install worldflux-cli 3.7.1 and run self-tests
+      - name: Install worldflux-cli 3.11.0 and run self-tests
         run: |
           uv venv --python 3.12 .venv
-          uv pip install --python .venv/bin/python worldflux-cli==3.7.1 pytest pyyaml
-          .venv/bin/wflux --version | grep -Fx 'wflux 3.7.1'
+          uv pip install --python .venv/bin/python worldflux-cli==3.11.0 pytest pyyaml
+          .venv/bin/wflux --version | grep -Fx 'wflux 3.11.0'
           .venv/bin/wflux --help > /dev/null
           .venv/bin/wflux diff --help > /dev/null
           .venv/bin/wflux mod-gate --help > /dev/null
           .venv/bin/wflux batch --help > /dev/null
           .venv/bin/wflux verify-mod-gate --help > /dev/null
           .venv/bin/pytest tests/test_report.py tests/test_docs_and_truth.py -q
+
+  consumer-check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - version: '3.7.1'
+            contract: ''
+            offline: 'true'
+          - version: '3.8.0'
+            contract: 'inputs.json'
+            offline: 'true'
+          - version: ''
+            contract: ''
+            offline: 'false'
+          - version: ''
+            contract: 'inputs.json'
+            offline: 'false'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Generate a synthetic recording with the published CLI
+        env:
+          CLI_VERSION: ${{ matrix.version }}
+        run: |
+          if [ -n "$CLI_VERSION" ]; then
+            python -m pip install --only-binary=:all: "worldflux-cli==$CLI_VERSION"
+            wflux sample --preset warehouse-mcap --out warehouse.mcap
+          else
+            python -m venv "$RUNNER_TEMP/generator"
+            "$RUNNER_TEMP/generator/bin/pip" install --only-binary=:all: worldflux-cli==3.8.0
+            "$RUNNER_TEMP/generator/bin/wflux" sample --preset warehouse-mcap --out warehouse.mcap
+            if command -v wflux; then exit 1; fi
+          fi
+          cat > inputs.json <<'JSON'
+          {"schemaVersion":"wf-mcap-input-contract-v1","required":{"/worldflux/hri_state":{"schema":"worldflux/hri_state","encoding":"json","clock":"log_time","min_messages":5}},"optional":{}}
+          JSON
+      - id: compare
+        uses: ./
+        with:
+          mode: diff
+          baseline: warehouse.mcap
+          candidate: warehouse.mcap
+          input-contract: ${{ matrix.contract }}
+          install-zstd: 'false'
+          offline: ${{ matrix.offline }}
+          json-path: receipt.json
+      - name: Verify published CLI and action compatibility
+        env:
+          CONTRACT: ${{ matrix.contract }}
+          EXPECTED_VERSION: ${{ matrix.version }}
+          STATUS: ${{ steps.compare.outputs.candidate_input_status }}
+          BASE_STATUS: ${{ steps.compare.outputs.baseline_input_status }}
+          RESULT: ${{ steps.compare.outputs.outcome }}
+          DIGEST: ${{ steps.compare.outputs.input_contract_sha256 }}
+        run: |
+          actual="$(wflux --version)"
+          if [ -n "$EXPECTED_VERSION" ]; then
+            test "$actual" = "wflux $EXPECTED_VERSION"
+          else
+            [[ "$actual" =~ ^wflux[[:space:]]3[.]([89]|[1-9][0-9]+)[.][0-9]+$ ]]
+          fi
+          test "$RESULT" = pass
+          python - <<'PY'
+          import json, os
+          from pathlib import Path
+          receipt = json.loads(Path("receipt.json").read_bytes())
+          assert receipt["verdict"] == "CLEAN"
+          if os.environ["CONTRACT"]:
+              check = receipt["input_readiness"]
+              assert check["contract_sha256"] == os.environ["DIGEST"]
+              assert check["baseline"]["status"] == check["candidate"]["status"] == "PASS"
+          else:
+              assert "input_readiness" not in receipt
+          PY
+          if [ -n "$CONTRACT" ]; then
+            test "$BASE_STATUS" = PASS
+            test "$STATUS" = PASS
+            test "$DIGEST" = "$(sha256sum inputs.json | cut -d' ' -f1)"
+          else
+            test -z "$BASE_STATUS$STATUS$DIGEST"
+          fi
+
+  inspect-delivery:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Stage a numeric delivery and an independent inventory
+        shell: bash
+        run: |
+          python - <<'PY'
+          import hashlib, json
+          from pathlib import Path
+          root = Path("synthetic-lot")
+          root.mkdir()
+          data = b"".join((json.dumps({
+              "episode_index": 0, "frame_index": i, "timestamp": i / 30,
+              "action": [i / 90], "observation.state": [i / 90]
+          }) + "\n").encode() for i in range(40))
+          (root / "sample.jsonl").write_bytes(data)
+          Path("manifest.json").write_text(json.dumps({
+              "schemaVersion": "wf-delivery-manifest-v1", "delivery_id": "arm-017",
+              "files": {"sample.jsonl": {"bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()}}
+          }))
+          Path("buyer.json").write_text(json.dumps({
+              "schemaVersion": "wf-delivery-requirements-v1", "delivery_id": "arm-017",
+              "kind": "trajectory", "min_episodes": 1, "min_frames": 40, "action_dim": 1, "state_dim": 1
+          }))
+          PY
+      - name: Verify delivered files and numeric trajectories
+        id: acceptance
+        uses: ./
+        with:
+          mode: accept
+          inputs-path: synthetic-lot
+          delivery-manifest: manifest.json
+          requirements: buyer.json
+          install-zstd: 'false'
+          json-path: accepted.json
+          report-path: accepted.html
+      - name: Bind conversion checks to the accepted target
+        run: |
+          cp -r synthetic-lot original
+          cat > conversion.json <<'JSON'
+          {"schemaVersion":"wf-conversion-v1","delivery_id":"arm-017","clock":"absolute","time_atol_ns":0,"action_atol":0,"state_atol":0}
+          JSON
+      - id: converted
+        uses: ./
+        with:
+          mode: verify-conversion
+          baseline: original
+          candidate: synthetic-lot
+          conversion-contract: conversion.json
+          acceptance-receipt: accepted.json
+          install-zstd: 'false'
+          json-path: conversion-result.json
+          report-path: conversion-result.html
+      - name: Verify target identity and conversion outcome
+        env:
+          CONVERSION: ${{ steps.converted.outputs.verdict }}
+          ACCEPTED_SHA: ${{ steps.acceptance.outputs.report_sha256 }}
+        run: |
+          test "$CONVERSION" = MATCH
+          test -s conversion-result.html
+          python - <<'PY'
+          import json, os
+          from pathlib import Path
+          receipt = json.loads(Path("conversion-result.json").read_bytes())
+          assert receipt["summary"]["matched_keys"] == 40
+          assert receipt["target_acceptance_sha256"] == os.environ["ACCEPTED_SHA"]
+          PY
+      - name: Record the known synthetic lineage before mutation
+        id: fixture
+        run: |
+          mkdir evidence
+          cp conversion-result.json evidence/001-conversion.json
+          cp accepted.json evidence/001-accept.json
+          wflux lineage synthetic-lot --evidence evidence --source original --record --json record.json
+          python - <<'PY'
+          import json, os
+          from pathlib import Path
+          result = json.loads(Path("record.json").read_bytes())
+          assert result["verdict"] == "RECORDED" and len(result["events"]) == 2
+          with open(os.environ["GITHUB_OUTPUT"],"a") as f:
+              print("pin=" + result["lineage_sha256"], file=f)
+          PY
+      - id: verified
+        uses: ./
+        with:
+          mode: lineage
+          baseline: original
+          candidate: synthetic-lot
+          lineage-evidence: evidence
+          lineage-sha256: ${{ steps.fixture.outputs.pin }}
+          install-zstd: 'false'
+          json-path: lineage.json
+          report-path: lineage.html
+      - name: Verify a pinned lineage
+        env:
+          VERDICT: ${{ steps.verified.outputs.verdict }}
+          DIGEST: ${{ steps.verified.outputs.report_sha256 }}
+        run: |
+          test "$VERDICT" = VERIFIED
+          test -s lineage.html
+          python -c 'import json,os; assert json.load(open("lineage.json"))["report_sha256"] == os.environ["DIGEST"]'
+      - name: Change a single source action while keeping the accepted target
+        run: |
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          path = Path("original/sample.jsonl")
+          rows = path.read_text().splitlines()
+          rows[9] = json.dumps({**json.loads(rows[9]), "action": [1]})
+          path.write_text("\n".join(rows)+"\n")
+          PY
+      - id: conversion_drift
+        uses: ./
+        with:
+          mode: verify-conversion
+          baseline: original
+          candidate: synthetic-lot
+          conversion-contract: conversion.json
+          acceptance-receipt: accepted.json
+          install-zstd: 'false'
+          fail-on: none
+          json-path: drift.json
+      - name: Verify advisory findings remain visible
+        env:
+          RESULT: ${{ steps.conversion_drift.outputs.verdict }}
+          PASSED: ${{ steps.conversion_drift.outputs.passed }}
+        run: |
+          test "$RESULT" = MISMATCH
+          test "$PASSED" = false
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          receipt = json.loads(Path("drift.json").read_bytes())
+          assert receipt["counts"] == {"ACTION_DRIFT": 1}
+          assert receipt["findings"][0]["frame"] == 9
+          PY
+      - id: broken_lineage
+        uses: ./
+        continue-on-error: true
+        with:
+          mode: lineage
+          baseline: original
+          candidate: synthetic-lot
+          lineage-evidence: evidence
+          lineage-sha256: ${{ steps.fixture.outputs.pin }}
+          install-zstd: 'false'
+          json-path: broken.json
+      - name: Verify a changed original blocks the gate
+        env:
+          RESULT: ${{ steps.broken_lineage.outcome }}
+          VERDICT: ${{ steps.broken_lineage.outputs.verdict }}
+          PASSED: ${{ steps.broken_lineage.outputs.passed }}
+        run: |
+          test "$RESULT" = failure
+          test "$VERDICT" = BROKEN
+          test "$PASSED" = false
+          python -c 'import json; assert json.load(open("broken.json"))["finding"] == {"type":"source","code":"DATASET_CHANGED"}'
+      - name: Check evidence and simulate an unannounced replacement
+        env:
+          VERDICT: ${{ steps.acceptance.outputs.verdict }}
+          RECEIPT_SHA: ${{ steps.acceptance.outputs.report_sha256 }}
+        run: |
+          test "$VERDICT" = ACCEPT
+          test -s accepted.html
+          python - <<'PY'
+          import hashlib, json, os
+          from pathlib import Path
+          doc = json.loads(Path('accepted.json').read_bytes())
+          assert doc.pop("report_sha256") == os.environ["RECEIPT_SHA"]
+          assert hashlib.sha256(json.dumps(doc, sort_keys=True, separators=(",", ":")).encode()).hexdigest() == os.environ["RECEIPT_SHA"]
+          PY
+          echo '{}' >> synthetic-lot/sample.jsonl
+      - id: changed
+        uses: ./
+        with:
+          mode: accept
+          inputs-path: synthetic-lot
+          delivery-manifest: manifest.json
+          requirements: buyer.json
+          previous-receipt: accepted.json
+          fail-on: none
+          install-zstd: 'false'
+          json-path: rejected.json
+      - name: Ensure advisory findings retain the rejection and receipt delta
+        env:
+          VERDICT: ${{ steps.changed.outputs.verdict }}
+          PASSED: ${{ steps.changed.outputs.passed }}
+          EXIT_CODE: ${{ steps.changed.outputs.exit_code }}
+        run: |
+          test "$VERDICT" = REJECT
+          test "$PASSED" = false
+          test "$EXIT_CODE" = 1
+          python -c 'import json; assert json.load(open("rejected.json"))["redelivery"]["changed"] == ["sample.jsonl"]'
