@@ -6,9 +6,17 @@ branding:
   color: 'gray-dark'
 inputs:
   mode:
-    description: 'Gate mode (`audit`, `accept`, `verify-conversion`, `diff`, `batch`, `gate`, `mod-gate`, `onnx-budget`, `curate`, `chunk-audit`, or `sim-check`)'
+    description: 'Gate mode (`audit`, `accept`, `lineage`, `verify-conversion`, `diff`, `batch`, `gate`, `mod-gate`, `onnx-budget`, `curate`, `chunk-audit`, or `sim-check`)'
     required: false
     default: 'audit'
+  lineage-evidence:
+    description: 'Directory containing numbered WorldFlux receipts for lineage'
+    required: false
+    default: ''
+  lineage-sha256:
+    description: 'Independently trusted lineage digest for the current lot and source scope'
+    required: false
+    default: ''
   conversion-contract:
     description: 'Reviewed conversion contract for verify-conversion (baseline=source, candidate=target)'
     required: false
@@ -247,6 +255,8 @@ runs:
       env:
         WF_ACTION_PATH: ${{ github.action_path }}
         WF_MODE: ${{ inputs.mode }}
+        WF_PIN: ${{ inputs.lineage-sha256 }}
+        WF_EVIDENCE: ${{ inputs.lineage-evidence }}
         WF_INPUT_CONTRACT: ${{ inputs.input-contract }}
         WF_INSTALL_ZSTD: ${{ inputs.install-zstd }}
         WF_INSTALL_LZ4: ${{ inputs.install-lz4 }}
@@ -256,10 +266,14 @@ runs:
         WF_ACCEPTANCE: ${{ inputs.acceptance-receipt }}
         WF_BASELINE: ${{ inputs.baseline }}
         WF_CANDIDATE: ${{ inputs.candidate }}
+        WF_FAIL_ON: ${{ inputs.fail-on }}
         WF_WHEELHOUSE_DIR: ${{ inputs.wheelhouse-dir }}
         WF_OFFLINE: ${{ inputs.offline }}
       run: |
         set -euo pipefail
+        if [[ "${WF_MODE:-}" == lineage || -n "${WF_EVIDENCE:-}${WF_PIN:-}" ]]; then
+          bash "$GITHUB_ACTION_PATH/lineage.sh"
+        fi
         pip_flags=()
         cli_requirement='worldflux-cli>=3.0.0,<4.0.0'
         if [ -n "${WF_INPUT_CONTRACT:-}" ]; then
@@ -272,6 +286,9 @@ runs:
             exit 2
           fi
           cli_requirement='worldflux-cli>=3.8.0,<4.0.0'
+        fi
+        if [ "${WF_MODE:-}" = lineage ]; then
+          cli_requirement='worldflux-cli>=3.11.0,<4.0.0'
         fi
         if [ "${WF_MODE:-}" = accept ]; then
           cli_requirement='worldflux-cli>=3.9.0,<4.0.0'
@@ -370,11 +387,18 @@ runs:
           exit 2
         fi
 
+        if [ "${WF_MODE:-}" = lineage ] && [[ ! "$actual" =~ ^wflux[[:space:]]3[.](1[1-9]|[2-9][0-9]|[1-9][0-9]{2,})[.] ]]; then
+          echo "::error::lineage requires worldflux-cli >=3.11.0,<4.0.0"
+          exit 2
+        fi
+
     - name: Run WorldFlux Safety Gate
       id: run-gate
       shell: bash
       env:
         WF_MODE: ${{ inputs.mode }}
+        WF_PIN: ${{ inputs.lineage-sha256 }}
+        WF_EVIDENCE: ${{ inputs.lineage-evidence }}
         WF_INPUT_CONTRACT: ${{ inputs.input-contract }}
         WF_BASELINE: ${{ inputs.baseline }}
         WF_CANDIDATE: ${{ inputs.candidate }}
@@ -426,6 +450,9 @@ runs:
           fi
         }
         trap preflight_error EXIT
+        if [[ "${WF_MODE:-}" == lineage || -n "${WF_EVIDENCE:-}${WF_PIN:-}" ]]; then
+          bash "$GITHUB_ACTION_PATH/lineage.sh"
+        fi
         if [ -n "${WF_INPUT_CONTRACT:-}" ] && [ "$WF_MODE" != diff ]; then
           echo "::error::input-contract requires mode=diff"
           exit 2
@@ -653,6 +680,19 @@ runs:
             if [ -n "$WF_JSON" ]; then args+=(--json "$WF_JSON"); fi
             add_gh_summary_flag
             run_check wflux check-onnx-budget "${args[@]}"
+            ;;
+
+          lineage)
+            if [[ "$WF_PROFILE" != "" && "$WF_PROFILE" != "iso15066" ]] || [ -n "$WF_LEGACY_POLICY$WF_POLICY_FILE$WF_POLICY_BASE$WF_POLICY_CAND$WF_INPUTS_PATH$perturb$WF_MIN_EVALUATED$WF_JUNIT$WF_SARIF$WF_CSV$WF_FIXES" ]; then
+              echo "::error::unsupported option for lineage"
+              exit 2
+            fi
+            args=("--evidence=$WF_EVIDENCE" "--expect=$WF_PIN" --format summary)
+            if [ -n "$WF_BASELINE" ]; then args+=("--source=$WF_BASELINE"); fi
+            if [ -n "$WF_JSON" ]; then args+=("--json=$WF_JSON"); fi
+            if [ -n "$WF_REPORT" ]; then args+=("--report=$WF_REPORT"); fi
+            add_gh_summary_flag
+            run_check wflux lineage "${args[@]}" -- "$cand"
             ;;
 
           verify-conversion)

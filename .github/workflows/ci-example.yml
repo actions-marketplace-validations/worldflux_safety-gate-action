@@ -28,11 +28,11 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Install worldflux-cli 3.10.0 and run self-tests
+      - name: Install worldflux-cli 3.11.0 and run self-tests
         run: |
           uv venv --python 3.12 .venv
-          uv pip install --python .venv/bin/python worldflux-cli==3.10.0 pytest pyyaml
-          .venv/bin/wflux --version | grep -Fx 'wflux 3.10.0'
+          uv pip install --python .venv/bin/python worldflux-cli==3.11.0 pytest pyyaml
+          .venv/bin/wflux --version | grep -Fx 'wflux 3.11.0'
           .venv/bin/wflux --help > /dev/null
           .venv/bin/wflux diff --help > /dev/null
           .venv/bin/wflux mod-gate --help > /dev/null
@@ -202,6 +202,40 @@ jobs:
           assert receipt["summary"]["matched_keys"] == 40
           assert receipt["target_acceptance_sha256"] == os.environ["ACCEPTED_SHA"]
           PY
+      - name: Record the known synthetic lineage before mutation
+        id: fixture
+        run: |
+          mkdir evidence
+          cp conversion-result.json evidence/001-conversion.json
+          cp accepted.json evidence/001-accept.json
+          wflux lineage synthetic-lot --evidence evidence --source original --record --json record.json
+          python - <<'PY'
+          import json, os
+          from pathlib import Path
+          result = json.loads(Path("record.json").read_bytes())
+          assert result["verdict"] == "RECORDED" and len(result["events"]) == 2
+          with open(os.environ["GITHUB_OUTPUT"],"a") as f:
+              print("pin=" + result["lineage_sha256"], file=f)
+          PY
+      - id: verified
+        uses: ./
+        with:
+          mode: lineage
+          baseline: original
+          candidate: synthetic-lot
+          lineage-evidence: evidence
+          lineage-sha256: ${{ steps.fixture.outputs.pin }}
+          install-zstd: 'false'
+          json-path: lineage.json
+          report-path: lineage.html
+      - name: Verify a pinned lineage
+        env:
+          VERDICT: ${{ steps.verified.outputs.verdict }}
+          DIGEST: ${{ steps.verified.outputs.report_sha256 }}
+        run: |
+          test "$VERDICT" = VERIFIED
+          test -s lineage.html
+          python -c 'import json,os; assert json.load(open("lineage.json"))["report_sha256"] == os.environ["DIGEST"]'
       - name: Change a single source action while keeping the accepted target
         run: |
           python - <<'PY'
@@ -237,6 +271,27 @@ jobs:
           assert receipt["counts"] == {"ACTION_DRIFT": 1}
           assert receipt["findings"][0]["frame"] == 9
           PY
+      - id: broken_lineage
+        uses: ./
+        continue-on-error: true
+        with:
+          mode: lineage
+          baseline: original
+          candidate: synthetic-lot
+          lineage-evidence: evidence
+          lineage-sha256: ${{ steps.fixture.outputs.pin }}
+          install-zstd: 'false'
+          json-path: broken.json
+      - name: Verify a changed original blocks the gate
+        env:
+          RESULT: ${{ steps.broken_lineage.outcome }}
+          VERDICT: ${{ steps.broken_lineage.outputs.verdict }}
+          PASSED: ${{ steps.broken_lineage.outputs.passed }}
+        run: |
+          test "$RESULT" = failure
+          test "$VERDICT" = BROKEN
+          test "$PASSED" = false
+          python -c 'import json; assert json.load(open("broken.json"))["finding"] == {"type":"source","code":"DATASET_CHANGED"}'
       - name: Check evidence and simulate an unannounced replacement
         env:
           VERDICT: ${{ steps.acceptance.outputs.verdict }}

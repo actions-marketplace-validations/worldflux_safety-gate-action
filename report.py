@@ -211,6 +211,16 @@ def evaluate(command: str, code: int, path: Path) -> tuple[dict[str, str], int]:
         or not re.fullmatch(r"[0-9a-f]{64}", result["report_sha256"])
     ):
         raise ValueError("invalid or missing result fields")
+    if command == "lineage":
+        verdict = result["verdict"]
+        pin = os.environ.get("WF_PIN", "")
+        if (not re.fullmatch(r"[0-9a-f]{64}", pin)
+                or {"VERIFIED": 0, "BROKEN": 1, "INCOMPLETE": 3}.get(verdict) != code
+                or result["passed"] != ("true" if code == 0 else "false")
+                or result["failure_count"] != ("0" if code == 0 else "1")
+                or (code == 0 and result.get("lineage_sha256") != pin)
+                or os.environ.get("WF_FAIL_ON", "") not in ("", "not-verified")):
+            raise ValueError("inconsistent lineage evidence")
     if command in ("accept", "verify-conversion"):
         expected = ({"ACCEPT": 0, "REJECT": 1, "INCOMPLETE": 3, "REVIEW": 4}
                     if command == "accept" else {"MATCH": 0, "MISMATCH": 1, "INCOMPLETE": 3})
@@ -235,7 +245,7 @@ def evaluate(command: str, code: int, path: Path) -> tuple[dict[str, str], int]:
         result["outcome"] = "review"
     if result["verdict"] in {"INSUFFICIENT_COVERAGE", "INCOMPARABLE", "PARTIAL_CLEAN_INCOMPLETE_COVERAGE"}:
         result["outcome"] = "incomplete"
-    if command in ("accept", "verify-conversion") and result["verdict"] == "INCOMPLETE":
+    if command in ("accept", "verify-conversion", "lineage") and result["verdict"] == "INCOMPLETE":
         result["outcome"] = "incomplete"
     if os.environ.get("WF_FAIL_ON") == "none" and code:
         if command not in JSON_CHECKS and result["verdict"] not in ADVISORY_EXITS.get(

@@ -405,3 +405,44 @@ python(){ echo "$@"; return "${PROBE:-0}"; }
         if options.get("WF_OFFLINE") == "false":
             assert ("av>=14,<20" in proc.stdout) == (options.get("WF_INSTALL_VIDEO") == "true")
             assert "worldflux-cli>=3.10.0,<4.0.0" in proc.stdout
+
+
+def test_lineage_pinned_only(tmp_path, monkeypatch):
+    receipt = tmp_path / "fields"
+    monkeypatch.setenv("WF_PIN", VALID_SHA)
+    for code, verdict in [(0, "VERIFIED"), (1, "BROKEN"), (3, "INCOMPLETE")]:
+        valid = dict(verdict=verdict, failure_count=str(int(code != 0)),
+                     passed="false" if code else "true", report_sha256="b"*64,
+                     lineage_sha256=VALID_SHA if not code else "")
+        for patch in [{}, {"verdict":"RECORDED"}, {"failure_count":"2"}, {"report_sha256":"bad"},
+                      {"passed":"true" if code else "false"}] + ([] if code else [{"lineage_sha256":"c"*64}]):
+            receipt.write_text("".join(f"{k}={v}\n" for k,v in {**valid,**patch}.items()), encoding="utf8")
+            for policy in ["", "not-verified", "none"]:
+                monkeypatch.setenv("WF_FAIL_ON", policy)
+                rc, out, _ = _run_report("lineage", code, receipt, tmp_path)
+                if patch or policy == "none":
+                    assert rc and out["outcome"] == "error" and not out["report_sha256"]
+                else:
+                    assert rc == code and out["outcome"] == {0:"pass",1:"finding",3:"incomplete"}[code]
+
+
+def test_lineage_install(tmp_path):
+    import yaml
+
+    doc = yaml.safe_load((REPORT_PY.parent / "action.yml").read_text(encoding="utf-8"))
+    script = next(s["run"] for s in doc["runs"]["steps"] if s.get("name") == "Install worldflux-cli (wflux)")
+    base = dict(PATH=os.environ["PATH"], GITHUB_ACTION_PATH=str(REPORT_PY.parent), WF_MODE="lineage", WF_EVIDENCE="receipts", WF_PIN=VALID_SHA,
+                WF_INPUT_CONTRACT="", WF_OFFLINE="true", WF_WHEELHOUSE_DIR="", WF_INSTALL_ZSTD="false",
+                WF_INSTALL_LZ4="false", WF_INSTALL_PARQUET="false", WF_ACTION_PATH=str(tmp_path),
+                WF_CANDIDATE="data", BINARY="3.11.0")
+    stub = 'wflux(){ echo "wflux $BINARY"; }\npython(){ echo "$@"; }\n'
+    for case, expected in [
+        ({}, 0), (dict(BINARY="3.10.0"), 2), (dict(BINARY="4.0.0"), 2), (dict(BINARY="3.20.0"), 0),
+        (dict(WF_EVIDENCE=""), 2), (dict(WF_MODE="accept"), 2), (dict(WF_FAIL_ON="none"), 2),
+        (dict(WF_PIN=""), 2), (dict(WF_PIN="x"*64), 2), (dict(WF_BASELINE="\na"), 2),
+        (dict(WF_OFFLINE="false"), 0),
+    ]:
+        proc = subprocess.run(["bash", "-c", stub + script], env={**base, **case}, capture_output=True, text=True)
+        assert proc.returncode == expected, (case, proc.stdout, proc.stderr)
+        if case.get("WF_OFFLINE") == "false":
+            assert "worldflux-cli>=3.11.0,<4.0.0" in proc.stdout
