@@ -461,12 +461,12 @@ def test_lineage_physical_scratch(tmp_path):
 
     doc = yaml.safe_load((REPORT_PY.parent / "action.yml").read_text(encoding="utf-8"))
     step = next(s for s in doc["runs"]["steps"] if s.get("id") == "run-gate")
-    values = {k: field.get("default", "") for k, field in doc["inputs"].items()}
+    values = {k: str(field.get("default") or "") for k, field in doc["inputs"].items()}
     values.update({"mode": "lineage", "candidate": "lot", "lineage-evidence": "evidence",
                    "lineage-sha256": VALID_SHA})
     env = {k: v for k, v in os.environ.items() if not k.startswith(("WF_", "GITHUB_"))}
     for key, expression in step["env"].items():
-        if expression.startswith("${{ inputs.") and expression.endswith(" }}"):
+        if isinstance(expression, str) and expression.startswith("${{ inputs.") and expression.endswith(" }}"):
             name = expression.removeprefix("${{ inputs.").removesuffix(" }}")
             env[key] = values[name]
         else:
@@ -509,7 +509,7 @@ wflux(){
             out.unlink(missing_ok=True)
             env.update(TMPDIR=directory.as_posix(), EXPECTED=directory.resolve().as_posix())
             proc = subprocess.run([bash, "--noprofile", "--norc", "run.sh"],
-                                  cwd=tmp_path, env=env, capture_output=True, text=True)
+                                  cwd=tmp_path, env=env, capture_output=True, encoding="utf-8", errors="replace")
             assert proc.returncode == expected, (proc.stdout, proc.stderr)
             assert ("WFLUX_STUB_CALLED" in proc.stdout) == (expected == 0)
             fields = dict(line.split("=", 1) for line in out.read_text(encoding="utf-8").splitlines())
@@ -522,18 +522,24 @@ wflux(){
             alias.unlink()
 
 
-def test_lineage_release_parity():
-    """Pin the shared gate from the 3.11.0 release without requiring private CI credentials."""
+def _lineage_release_fingerprint(root):
+    """Cover shared setup, runner, lineage case and epilogue. The ONNX branches differ."""
     import hashlib
     import yaml
 
-    root = REPORT_PY.parent
     doc = yaml.safe_load((root / "action.yml").read_text(encoding="utf-8"))
     gate = next(step for step in doc["runs"]["steps"] if step.get("id") == "run-gate")
     run = gate["run"]
-    # Refresh only after comparing both release checkouts. The ONNX branches differ.
-    shared = [gate["env"], run[:run.index('case "$WF_MODE" in')],
-              run[run.index("  lineage)"):run.index("  verify-conversion)")],
+    dispatch = 'case "$WF_MODE" in'
+    start = run.index("  lineage)")
+    shared = [gate["env"], run[:run.index(dispatch) + len(dispatch)],
+              run[start:run.index(";;", start) + 2], run[run.rindex("esac"):],
               (root / "lineage.sh").read_text(encoding="utf-8")]
     encoded = json.dumps(shared, sort_keys=True, separators=(",", ":")).encode("utf-8")
-    assert hashlib.sha256(encoded).hexdigest() == "7125a5d64f7c535c91c7bcdf9e6984443c8bd89520f10eb23c2a3e65fb754ea3"
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def test_lineage_release_parity():
+    """Refresh the pin only after comparing both checkouts in the release workspace."""
+    expected = "d533b5f2420935a7b02593e5287ecb9eba2f96fbf7bc0e3934b27a9662d98c8f"
+    assert _lineage_release_fingerprint(REPORT_PY.parent) == expected
