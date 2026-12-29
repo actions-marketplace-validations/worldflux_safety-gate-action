@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -14,6 +15,7 @@ concurrency:
 
 jobs:
   verify-cli-wrapper:
+    timeout-minutes: 8
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -26,14 +28,74 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Install worldflux-cli 3.7.1 and run self-tests
+      - name: Install worldflux-cli 3.8.0 and run self-tests
         run: |
           uv venv --python 3.12 .venv
-          uv pip install --python .venv/bin/python worldflux-cli==3.7.1 pytest pyyaml
-          .venv/bin/wflux --version | grep -Fx 'wflux 3.7.1'
+          uv pip install --python .venv/bin/python worldflux-cli==3.8.0 pytest pyyaml
+          .venv/bin/wflux --version | grep -Fx 'wflux 3.8.0'
           .venv/bin/wflux --help > /dev/null
           .venv/bin/wflux diff --help > /dev/null
           .venv/bin/wflux mod-gate --help > /dev/null
           .venv/bin/wflux batch --help > /dev/null
           .venv/bin/wflux verify-mod-gate --help > /dev/null
           .venv/bin/pytest tests/test_report.py tests/test_docs_and_truth.py -q
+
+  consumer-check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - version: '3.7.1'
+            contract: ''
+            offline: 'true'
+          - version: '3.8.0'
+            contract: 'inputs.json'
+            offline: 'true'
+          - version: ''
+            contract: ''
+            offline: 'false'
+          - version: ''
+            contract: 'inputs.json'
+            offline: 'false'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Generate a synthetic recording with the published CLI
+        env:
+          CLI_VERSION: ${{ matrix.version }}
+        run: |
+          python -m pip install --only-binary=:all: "worldflux-cli${CLI_VERSION:+==$CLI_VERSION}"
+          wflux sample --preset warehouse-mcap --out warehouse.mcap
+          cat > inputs.json <<'JSON'
+          {"schemaVersion":"wf-mcap-input-contract-v1","required":{"/worldflux/hri_state":{"schema":"worldflux/hri_state","encoding":"json","clock":"log_time","min_messages":5}},"optional":{}}
+          JSON
+      - id: compare
+        uses: ./
+        with:
+          mode: diff
+          baseline: warehouse.mcap
+          candidate: warehouse.mcap
+          input-contract: ${{ matrix.contract }}
+          install-zstd: 'false'
+          offline: ${{ matrix.offline }}
+          json-path: receipt.json
+      - name: Verify published CLI and action compatibility
+        env:
+          CONTRACT: ${{ matrix.contract }}
+          STATUS: ${{ steps.compare.outputs.candidate_input_status }}
+          RESULT: ${{ steps.compare.outputs.outcome }}
+          DIGEST: ${{ steps.compare.outputs.input_contract_sha256 }}
+        run: |
+          test "$RESULT" = pass
+          if [ -n "$CONTRACT" ]; then
+            test "$STATUS" = PASS
+            test "$DIGEST" = "$(sha256sum inputs.json | cut -d' ' -f1)"
+          else
+            test -z "$STATUS$DIGEST"
+          fi

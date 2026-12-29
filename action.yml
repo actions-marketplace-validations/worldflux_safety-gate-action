@@ -9,6 +9,10 @@ inputs:
     description: 'Gate mode (`audit`, `diff`, `batch`, `gate`, `mod-gate`, `onnx-budget`, `curate`, `chunk-audit`, or `sim-check`)'
     required: false
     default: 'audit'
+  input-contract:
+    description: 'Local MCAP input contract for both sides of diff. Defaults to regression-or-incomparable when set.'
+    required: false
+    default: ''
   baseline:
     description: 'Baseline rollout file (.mcap/.jsonl/.json) for `diff`, `mod-gate`, or optional `gate`'
     required: false
@@ -166,6 +170,15 @@ inputs:
     required: false
     default: 'false'
 outputs:
+  baseline_input_status:
+    description: 'Baseline contract result (PASS, FAIL, INDETERMINATE) when requested'
+    value: ${{ steps.run-gate.outputs.baseline_input_status }}
+  candidate_input_status:
+    description: 'Candidate contract result (PASS, FAIL, INDETERMINATE) when requested'
+    value: ${{ steps.run-gate.outputs.candidate_input_status }}
+  input_contract_sha256:
+    description: 'SHA-256 of the contract used for both MCAP recordings'
+    value: ${{ steps.run-gate.outputs.input_contract_sha256 }}
   outcome:
     description: 'One of pass, finding, review, incomplete, or error. Preserved in advisory mode.'
     value: ${{ steps.run-gate.outputs.outcome }}
@@ -209,6 +222,7 @@ runs:
       shell: bash
       env:
         WF_ACTION_PATH: ${{ github.action_path }}
+        WF_INPUT_CONTRACT: ${{ inputs.input-contract }}
         WF_INSTALL_ZSTD: ${{ inputs.install-zstd }}
         WF_INSTALL_LZ4: ${{ inputs.install-lz4 }}
         WF_INSTALL_PARQUET: ${{ inputs.install-parquet }}
@@ -217,6 +231,14 @@ runs:
       run: |
         set -euo pipefail
         pip_flags=()
+        cli_requirement='worldflux-cli>=3.0.0,<4.0.0'
+        if [ -n "${WF_INPUT_CONTRACT:-}" ]; then
+          if [[ "$WF_INPUT_CONTRACT" =~ ^[[:space:]]+$ ]]; then
+            echo "::error::input-contract cannot be whitespace"
+            exit 2
+          fi
+          cli_requirement='worldflux-cli>=3.8.0,<4.0.0'
+        fi
         if [ -n "$WF_WHEELHOUSE_DIR" ]; then
           if [ ! -d "$WF_WHEELHOUSE_DIR" ]; then
             echo "wflux error: wheelhouse-dir does not exist or is not a directory: $WF_WHEELHOUSE_DIR" >&2
@@ -253,7 +275,7 @@ runs:
               python -m pip install --no-deps "$WF_ACTION_PATH/../../packages/worldflux-cli"
             fi
           else
-            python -m pip install "${pip_flags[@]}" 'worldflux-cli>=3.0.0,<4.0.0'
+            python -m pip install "${pip_flags[@]}" "$cli_requirement"
           fi
           if [ "$WF_INSTALL_ZSTD" = "true" ]; then
             if ! python -c "import sys; raise SystemExit(0 if sys.version_info >= (3, 14) else 1)"; then
@@ -273,11 +295,17 @@ runs:
           exit 2
         fi
 
+        if [ -n "${WF_INPUT_CONTRACT:-}" ] && [[ ! "$actual" =~ ^wflux[[:space:]]3[.]([89]|[1-9][0-9]+)[.] ]]; then
+          echo "::error::input-contract requires worldflux-cli >=3.8.0,<4.0.0"
+          exit 2
+        fi
+
     - name: Run WorldFlux Safety Gate
       id: run-gate
       shell: bash
       env:
         WF_MODE: ${{ inputs.mode }}
+        WF_INPUT_CONTRACT: ${{ inputs.input-contract }}
         WF_BASELINE: ${{ inputs.baseline }}
         WF_CANDIDATE: ${{ inputs.candidate }}
         WF_INPUTS_PATH: ${{ inputs.inputs-path }}
@@ -318,10 +346,15 @@ runs:
         preflight_error() {
           if [ -n "${GITHUB_OUTPUT:-}" ]; then
             printf '%s\n' outcome=error exit_code=2 passed=false failure_count=1 verdict=FAIL_CLI_ERROR \
-              report_path= json_path= sarif_path= junit_path= report_sha256= >> "$GITHUB_OUTPUT"
+              report_path= json_path= sarif_path= junit_path= report_sha256= \
+              baseline_input_status= candidate_input_status= input_contract_sha256= >> "$GITHUB_OUTPUT"
           fi
         }
         trap preflight_error EXIT
+        if [ -n "${WF_INPUT_CONTRACT:-}" ] && [ "$WF_MODE" != diff ]; then
+          echo "::error::input-contract requires mode=diff"
+          exit 2
+        fi
         cand="$WF_CANDIDATE"
         policy_file="$WF_POLICY_FILE"
         if [ -n "$WF_LEGACY_POLICY" ]; then
@@ -432,8 +465,13 @@ runs:
               echo "::error::inputs.baseline and inputs.candidate are required for mode=diff"
               exit 2
             fi
+            args=("$baseline_arg" "$cand")
             fail_on="${WF_FAIL_ON:-regression}"
-            args=("$baseline_arg" "$cand" --fail-on "$fail_on")
+            if [ -n "${WF_INPUT_CONTRACT:-}" ]; then
+              args+=("--input-contract=$WF_INPUT_CONTRACT")
+              fail_on="${WF_FAIL_ON:-regression-or-incomparable}"
+            fi
+            args+=(--fail-on "$fail_on")
             add_common_policy_flags
             if [ -n "$perturb" ]; then args+=(--perturb "$perturb"); fi
             if [ -n "$WF_REPORT" ]; then args+=(--report "$WF_REPORT"); fi

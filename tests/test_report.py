@@ -266,3 +266,32 @@ def test_action_yml_embedded_onnx_sha_executes_cleanly(tmp_path: Path) -> None:
         check=True,
     )
     assert p_miss.stdout == ""
+
+
+def test_diff_contract_requires_current_evidence(tmp_path, monkeypatch):
+    monkeypatch.setenv("WF_INPUT_CONTRACT", "policy.json")
+    monkeypatch.delenv("WF_FAIL_ON", raising=False)
+    receipt = tmp_path / "outputs"
+    header = f"passed=false\nfailure_count=0\nverdict=INCOMPARABLE\nreport_sha256={VALID_SHA}\n"
+    statuses = (
+        "baseline_input_status=PASS\ncandidate_input_status=FAIL\n"
+        f"input_contract_sha256={VALID_SHA}\n"
+    )
+    for code, evidence, expected in [
+        (3, "", "error"),
+        (3, statuses, "incomplete"),
+        (0, statuses, "error"),
+    ]:
+        receipt.write_text(header + evidence, encoding="utf-8")
+        status, result, _ = _run_report("diff", code, receipt, tmp_path)
+        assert status != 0
+        assert result["outcome"] == expected
+        if expected == "incomplete":
+            assert result["baseline_input_status"] == "PASS"
+            assert result["candidate_input_status"] == "FAIL"
+            assert result["input_contract_sha256"] == VALID_SHA
+    monkeypatch.setenv("WF_FAIL_ON", "none")
+    status, result, _ = _run_report("diff", 0, receipt, tmp_path)
+    assert status == 0
+    assert result["outcome"] == "incomplete"
+    assert result["passed"] == "false"

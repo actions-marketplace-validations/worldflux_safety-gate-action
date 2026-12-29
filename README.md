@@ -6,7 +6,7 @@
 
 **Offline CI merge gate for recorded robot trajectories (ROS 2 `.mcap`/`.db3`, ROS 1 `.bag`, LeRobot `.parquet`/`.jsonl`), plus separate `.onnx` weight inspection and simulation config validation.**
 
-Wraps [`worldflux-cli` (`wflux` `v3.7.1`)](https://github.com/worldflux/worldflux-cli) — a **Python CLI with optional Rust native acceleration** (`4` native wheel targets across `3` OSes: Linux `x86_64`/`aarch64`, macOS `arm64`, Windows `amd64`). Recordings are read locally on your runner.
+Wraps [`worldflux-cli` (`wflux` `v3.8.0`)](https://github.com/worldflux/worldflux-cli) — a **Python CLI with optional Rust native acceleration** (`4` native wheel targets across `3` OSes: Linux `x86_64`/`aarch64`, macOS `arm64`, Windows `amd64`). Recordings are read locally on your runner.
 
 > Want to inspect a supported file locally without installing anything? Use **[worldflux.ai/audit](https://worldflux.ai/audit)** (up to `128 MiB` per file in the browser).
 
@@ -118,9 +118,29 @@ Replace `<owner>`, `<repo>`, and `<workflow>.yml` with your workflow file to sho
 | `chunk-audit` | `candidate` | Locates action-chunk jumps, stalls, and stale repeats. Set `hz` to the recorded control rate (default `30`) and `chunk-size` to the prediction horizon (default `16`). |
 | `sim-check` | `candidate` | Validates a simulation configuration separately from trajectory diffing. Set `sim-target` and `sim-onnx` to compare deployment config and checkpoint. |
 
+## MCAP input contract for diff
+
+Use `worldflux-cli>=3.8.0,<4.0.0` with a contract. Without one, the existing 3.x range still applies. Preinstalled older CLIs fail the contract preflight. This example assumes a trusted baseline checkout and an uncompressed recording.
+
+```yaml
+- uses: worldflux/safety-gate-action@v2.1.0
+  id: checked
+  with:
+    mode: diff
+    baseline: trusted/baseline.mcap
+    candidate: results/candidate.mcap
+    input-contract: trusted/contract.json
+    install-zstd: 'false'
+    json-path: outputs/comparison.json
+```
+
+Use the trusted base revision for the action, baseline and contract. The example assumes uncompressed inputs. With a contract the default is `regression-or-incomparable`. Input findings on either recording yield `outcome=incomplete`, `passed=false`, and exit 3. Independent observations remain in the JSON receipt even when a regression cannot be attributed. An explicit `fail-on: none` makes findings advisory. Malformed contracts and unreadable files remain errors. Contract checks are specific to `diff`, with a 256 MiB input limit per MCAP.
+
+Read `baseline_input_status`, `candidate_input_status` and `input_contract_sha256` from the step outputs. These are blank when the contract is absent or evaluation fails to complete. Use `if: ${{ !cancelled() }}` on a follow-up step to inspect the outputs after a rejected comparison.
+
 ## Advisory Mode & Outcomes
 
-Use `fail-on: none` to collect findings without blocking the job (`wflux diff` defaults to advisory mode unless `--fail-on` is configured). A successful step can still report `passed=false`. Missing files, unusable inputs, invalid configuration, and execution failures still block the job. The action evaluates only the current invocation, even when a receipt already exists at `json-path`.
+Use `fail-on: none` to collect findings without blocking the job (`wflux diff` without a contract defaults to advisory mode unless `--fail-on` is configured). A successful step can still report `passed=false`. Missing files, unusable inputs, invalid configuration, and execution failures still block the job. The action evaluates only the current invocation, even when a receipt already exists at `json-path`.
 
 | `outcome` | What to do |
 | :--- | :--- |
@@ -132,7 +152,7 @@ Use `fail-on: none` to collect findings without blocking the job (`wflux diff` d
 
 ## Optional Inputs, Offline Staging & Codec Support
 
-- **Air-gapped / self-hosted runners**: Stage wheels on a connected machine with `python -m pip download -d ./wheelhouse "worldflux-cli[all]==3.7.1"`, transfer `./wheelhouse` to your runner, and pass `wheelhouse-dir: ./wheelhouse` and `offline: 'true'`. Offline installation requires staged dependencies.
+- **Air-gapped / self-hosted runners**: Stage wheels on a connected machine with `python -m pip download -d ./wheelhouse "worldflux-cli[all]==3.8.0"`, transfer `./wheelhouse` to your runner, and pass `wheelhouse-dir: ./wheelhouse` and `offline: 'true'`. Offline installation requires staged dependencies.
 - `policy-file`: Custom `worldflux.toml` path overriding `profile`.
 - `perturb` / `scenarios`: Comma-separated counterfactual sweeps (e.g. `blind-corner,wet-floor`) forwarded to `audit`, `diff`, and `gate` modes.
 - `junit-path` / `csv-path` / `export-fixes`: Opt-in output artifact paths for JUnit XML, fleet RFC-4180 CSV, and hard-negative `.jsonl` frames.
@@ -161,9 +181,9 @@ The `worldflux-cli` package installed and executed by this Action is separately 
 | Action generation | CLI dependency | CLI license |
 | :--- | :--- | :--- |
 | `v1` compatibility release | `>=2.6.3,<3.0.0` | Apache-2.0 (`worldflux-cli==2.6.3`) |
-| `v2` (current) | `>=3.0.0,<4.0.0` | Business Source License 1.1 (`BUSL-1.1`, `worldflux-cli==3.7.1`) |
+| `v2` (current) | `>=3.0.0,<4.0.0` | Business Source License 1.1 (`BUSL-1.1`, `worldflux-cli==3.8.0`) |
 
-- **Free use of `worldflux-cli` `v3.7.1`**: Non-production use, qualifying internal evaluation / advisory-only CI/CD, and **CI/CD checks and merge gates on publicly accessible open-source repositories distributed under an OSI-approved license** (excluding hosted/managed third-party services).
+- **Free use of `worldflux-cli` `v3.8.0`**: Non-production use, qualifying internal evaluation / advisory-only CI/CD, and **CI/CD checks and merge gates on publicly accessible open-source repositories distributed under an OSI-approved license** (excluding hosted/managed third-party services).
 - **Commercial license required**: Private-repository production CI/CD merge gating and commercial third-party/hosted audit services require a commercial license.
 - Setting `fail-on: none` alone does not establish eligibility for free production-connected evaluation; review the exact [LICENSE](https://github.com/worldflux/worldflux-cli/blob/main/LICENSE) matching the installed version.
 - `worldflux-cli` `v2.6.0`–`v2.6.3` remain permanently under Apache-2.0.

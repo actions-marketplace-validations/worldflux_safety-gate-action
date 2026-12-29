@@ -19,6 +19,9 @@ FIELDS = (
     "junit_path",
     "outcome",
     "exit_code",
+    "baseline_input_status",
+    "candidate_input_status",
+    "input_contract_sha256",
 )
 JSON_CHECKS = {
     "curate": "curation_sha256",
@@ -204,6 +207,16 @@ def evaluate(command: str, code: int, path: Path) -> tuple[dict[str, str], int]:
         or not re.fullmatch(r"[0-9a-f]{64}", result["report_sha256"])
     ):
         raise ValueError("invalid or missing result fields")
+    if command == "diff" and os.environ.get("WF_INPUT_CONTRACT"):
+        statuses = {result["baseline_input_status"], result["candidate_input_status"]}
+        if not statuses <= {"PASS", "FAIL", "INDETERMINATE"} or not re.fullmatch(
+            r"[0-9a-f]{64}", result["input_contract_sha256"]
+        ):
+            raise ValueError("missing or invalid input contract evidence")
+        if statuses != {"PASS"}:
+            strict = os.environ.get("WF_FAIL_ON", "") in ("", "regression-or-incomparable")
+            if (result["verdict"], result["passed"], code) != ("INCOMPARABLE", "false", 3 if strict else 0):
+                raise ValueError("inconsistent input contract result")
     if code and result["passed"] == "true":
         raise ValueError("command failed after reporting a pass")
     result["outcome"] = "pass" if result["passed"] == "true" else "finding"
