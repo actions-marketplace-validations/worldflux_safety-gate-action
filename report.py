@@ -214,7 +214,7 @@ def evaluate(command: str, code: int, path: Path) -> tuple[dict[str, str], int]:
         ):
             raise ValueError("missing or invalid input contract evidence")
         if statuses != {"PASS"}:
-            strict = os.environ.get("WF_FAIL_ON") == "regression-or-incomparable"
+            strict = (os.environ.get("WF_FAIL_ON") or "regression-or-incomparable") == "regression-or-incomparable"
             if (result["verdict"], result["passed"], code) != ("INCOMPARABLE", "false", 3 if strict else 0):
                 raise ValueError("inconsistent input contract result")
     if code and result["passed"] == "true":

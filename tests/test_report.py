@@ -291,11 +291,15 @@ def test_diff_contract_requires_current_evidence(tmp_path, monkeypatch):
             assert result["baseline_input_status"] == "PASS"
             assert "candidate_input_status=" + result["candidate_input_status"] in evidence
             assert result["input_contract_sha256"] == VALID_SHA
-    monkeypatch.setenv("WF_FAIL_ON", "none")
-    status, result, _ = _run_report("diff", 0, receipt, tmp_path)
-    assert status == 0
-    assert result["outcome"] == "incomplete"
-    assert result["passed"] == "false"
+    for policy in ("none", "regression"):
+        monkeypatch.setenv("WF_FAIL_ON", policy)
+        status, result, _ = _run_report("diff", 0, receipt, tmp_path)
+        assert status == 0
+        assert result["outcome"] == "incomplete"
+        assert result["passed"] == "false"
+    monkeypatch.delenv("WF_FAIL_ON")
+    status, result, _ = _run_report("diff", 3, receipt, tmp_path)
+    assert status == 3 and result["outcome"] == "incomplete"
 
 
 def test_contract_install_preflight(tmp_path):
@@ -305,6 +309,8 @@ def test_contract_install_preflight(tmp_path):
     script = doc["runs"]["steps"][1]["run"]
     for binary, path, mode, offline, expected in [
         ("3.7.1", "", "diff", "true", 0),
+        ("4.0.0", "input.json", "diff", "true", 2),
+        ("3.8.0", "input.json", "diff", "false", 0),
         ("3.7.1", "input.json", "diff", "true", 2),
         ("3.7.1", "input.json", "diff", "false", 2),
         ("3.8.0", "input.json", "diff", "true", 0),

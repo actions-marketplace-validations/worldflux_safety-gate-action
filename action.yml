@@ -183,14 +183,14 @@ outputs:
     description: 'One of pass, finding, review, incomplete, or error. Preserved in advisory mode.'
     value: ${{ steps.run-gate.outputs.outcome || 'error' }}
   exit_code:
-    description: 'Original CLI exit code before action policy, or 2 if input validation stopped the run'
+    description: 'CLI exit before action policy. Setup or input validation failure before evaluation is normalized to 2.'
     value: ${{ steps.run-gate.outputs.exit_code || '2' }}
   passed:
     description: 'Boolean string (`true` or `false`) indicating whether the safety gate passed'
     value: ${{ steps.run-gate.outputs.passed || 'false' }}
   failure_count:
     description: 'Number of failing checks or files reported by the gate'
-    value: ${{ steps.run-gate.outputs.failure_count || '1' }}
+    value: ${{ steps.run-gate.outputs.failure_count || '0' }}
   verdict:
     description: 'Deterministic verdict string emitted by wflux'
     value: ${{ steps.run-gate.outputs.verdict || 'FAIL_CLI_ERROR' }}

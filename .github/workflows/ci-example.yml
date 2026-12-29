@@ -95,13 +95,18 @@ jobs:
       - name: Verify published CLI and action compatibility
         env:
           CONTRACT: ${{ matrix.contract }}
-          EXPECTED_VERSION: ${{ matrix.version || '3.8.0' }}
+          EXPECTED_VERSION: ${{ matrix.version }}
           STATUS: ${{ steps.compare.outputs.candidate_input_status }}
           BASE_STATUS: ${{ steps.compare.outputs.baseline_input_status }}
           RESULT: ${{ steps.compare.outputs.outcome }}
           DIGEST: ${{ steps.compare.outputs.input_contract_sha256 }}
         run: |
-          test "$(wflux --version)" = "wflux $EXPECTED_VERSION"
+          actual="$(wflux --version)"
+          if [ -n "$EXPECTED_VERSION" ]; then
+            test "$actual" = "wflux $EXPECTED_VERSION"
+          else
+            [[ "$actual" =~ ^wflux[[:space:]]3[.]([89]|[1-9][0-9]+)[.][0-9]+$ ]]
+          fi
           test "$RESULT" = pass
           python - <<'PY'
           import json, os
